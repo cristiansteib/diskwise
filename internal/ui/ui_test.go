@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -23,10 +24,21 @@ func press(m *model, keys ...string) {
 	}
 }
 
-// drain runs a command chain the way the program would.
+// drain runs commands the way the program would, until nothing moves.
 func drain(m *model, cmd tea.Cmd) {
-	for cmd != nil {
-		_, cmd = m.Update(cmd())
+	for queue := []tea.Cmd{cmd}; len(queue) > 0; {
+		cmd, queue = queue[0], queue[1:]
+		if cmd == nil {
+			continue
+		}
+		msg := cmd()
+		if b, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, b...)
+			continue
+		}
+		_, next := m.Update(msg)
+		queue = append(queue, next)
+		_ = m.render()
 	}
 }
 
@@ -74,7 +86,11 @@ func TestEveryScreenFits(t *testing.T) {
 	m := fixture(t)
 	for _, size := range [][2]int{{60, 16}, {80, 24}, {99, 30}, {100, 30}, {120, 36}, {220, 60}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for tab := range numTabs {
+		for tab := range numTabs + 1 {
+			if m.inKind = tab == numTabs; m.inKind {
+				tab = tabOverview
+				m.openKind(scan.CatCache)
+			}
 			for _, o := range []overlay{overlayNone, overlayConfirm, overlayHelp, overlayVolumes} {
 				m.tab, m.overlay = tab, o
 				if o == overlayConfirm {
@@ -238,6 +254,96 @@ func TestExploreNavigation(t *testing.T) {
 	}
 }
 
+// Clicks go where the text is on screen.
+func TestClickOverview(t *testing.T) {
+	m := fixture(t)
+	click := func(text string) {
+		t.Helper()
+		for y, l := range strings.Split(ansi.Strip(m.render()), "\n") {
+			if i := strings.Index(l, text); y > 0 && i >= 0 {
+				m.Update(tea.MouseClickMsg{X: ansi.StringWidth(l[:i]), Y: y, Button: tea.MouseLeft})
+				return
+			}
+		}
+		t.Fatalf("%q is not on screen", text)
+	}
+	for _, w := range []int{80, 120} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		m.tab, m.inKind = tabOverview, false
+		click("Caches, logs & temp")
+		if !m.inKind || m.kind != scan.CatCache || len(m.places) < 2 {
+			t.Fatalf("width %d: kind %v %s, %d places", w, m.inKind, m.kind, len(m.places))
+		}
+		click("cache/two") // selects
+		if m.tab != tabOverview || m.selected().Name != "two" {
+			t.Fatalf("width %d: %s selected", w, m.selected().Name)
+		}
+		click("cache/two") // opens
+		if m.tab != tabExplore || m.selected().Name != "two" {
+			t.Fatalf("width %d: tab %d", w, m.tab)
+		}
+		press(m, "1", "esc")
+		if m.inKind {
+			t.Fatal("esc must go back")
+		}
+		click("Old files")
+		if r := m.rowList[m.cur[tabClean].at]; m.tab != tabClean || r.level != rules.OldFiles {
+			t.Fatalf("width %d: tab %d level %d", w, m.tab, r.level)
+		}
+	}
+	m.tab = tabOverview
+	click("App cache")
+	if r := m.rowList[m.cur[tabClean].at]; r.title != "App cache" {
+		t.Errorf("%+v", r)
+	}
+	m.tab, m.link = tabOverview, 0
+	_ = m.render()
+	press(m, "enter")
+	if !m.inKind {
+		t.Error("enter must open the first kind")
+	}
+}
+
+// The chart follows the marks, shrinks while cleaning, and ends empty.
+func TestLiveChart(t *testing.T) {
+	m := fixture(t)
+	m.tab = tabClean
+	click := func(key string) {
+		t.Helper()
+		_ = m.render()
+		for _, b := range m.buttons {
+			if b.key == key {
+				_, cmd := m.Update(tea.MouseClickMsg{X: b.x, Y: b.y, Button: tea.MouseLeft})
+				drain(m, cmd)
+				return
+			}
+		}
+		t.Fatalf("no button for %q", key)
+	}
+	sum := func() (n int64) {
+		for _, v := range m.live.marked {
+			n += int64(v)
+		}
+		return n
+	}
+	click(levelKey + "1")
+	if m.level != rules.Leftovers || sum() < 2*rules.MinSize {
+		t.Fatalf("level %d, chart %d", m.level, sum())
+	}
+	before := m.res.Cats[scan.CatCache]
+	click("c")
+	click("y")
+	if m.working || sum() != 0 || len(m.jobs) != 2 || m.jobs[0].gone < rules.MinSize {
+		t.Fatalf("working %v, chart %d, jobs %+v", m.working, sum(), m.jobs)
+	}
+	if got := before - m.res.Cats[scan.CatCache]; got != m.freed {
+		t.Errorf("caches shrank by %d, freed %d", got, m.freed)
+	}
+	if !strings.Contains(m.render(), "✓ Freed") {
+		t.Error("the result is not shown")
+	}
+}
+
 func TestNamesCannotSendEscapes(t *testing.T) {
 	m := fixture(t)
 	m.tab = tabBig
@@ -263,5 +369,12 @@ func TestDump(t *testing.T) {
 			press(m, "right", "right")
 		}
 		fmt.Println(ansi.Strip(m.render()))
+	}
+	m.tab = tabOverview
+	for k := range scan.NumCats {
+		start := time.Now()
+		m.openKind(k)
+		took := time.Since(start)
+		fmt.Println(ansi.Strip(m.render()), took)
 	}
 }

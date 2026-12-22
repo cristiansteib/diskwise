@@ -10,7 +10,10 @@ import (
 )
 
 // format changes whenever the layout below, or the categories, change.
-const format = "diskwise-scan 2\n"
+const format = "diskwise-scan 3\n"
+
+// oldFormat has no Node.Kinds. An admin scanner that was not updated sends it.
+const oldFormat = "diskwise-scan 2\n"
 
 // ErrFormat means that another version of diskwise wrote the data.
 var ErrFormat = errors.New("written by another version of diskwise")
@@ -44,8 +47,14 @@ func (e *encoder) node(n *Node) {
 	if n.Unreadable {
 		flags |= 2
 	}
+	if n.Kinds != nil {
+		flags |= 4
+	}
 	e.str(n.Name)
 	e.int(flags, int64(n.Marks), n.Size, n.Files, n.SmallSize, n.SmallCount, n.Newest, int64(len(n.Children)))
+	if n.Kinds != nil {
+		e.int(n.Kinds[:]...)
+	}
 	for _, c := range n.Children {
 		e.node(c)
 	}
@@ -118,7 +127,14 @@ func (d *decoder) node(parent *Node) *Node {
 	n.Dir, n.Unreadable = flags&1 != 0, flags&2 != 0
 	n.Marks = Mark(d.int())
 	n.Size, n.Files, n.SmallSize, n.SmallCount, n.Newest = d.int(), d.int(), d.int(), d.int(), d.int()
-	for i := d.int(); i > 0 && d.err == nil; i-- {
+	children := d.int()
+	if flags&4 != 0 {
+		n.Kinds = new([NumCats]int64)
+		for i := range n.Kinds {
+			n.Kinds[i] = d.int()
+		}
+	}
+	for i := children; i > 0 && d.err == nil; i-- {
 		n.Children = append(n.Children, d.node(n))
 	}
 	return n
@@ -131,7 +147,7 @@ func Read(r io.Reader) (*Result, error) {
 	if _, err := io.ReadFull(d.r, head); err != nil {
 		return nil, err
 	}
-	if string(head) != format {
+	if string(head) != format && string(head) != oldFormat {
 		return nil, ErrFormat
 	}
 	res := &Result{Unreadable: d.int(), Elapsed: time.Duration(d.int()), Taken: time.Unix(d.int(), 0), Admin: d.int() == 1}

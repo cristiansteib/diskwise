@@ -53,7 +53,7 @@ var dirPaths = map[string]Category{
 // dirCat gives the category that files in a directory inherit. Categories
 // that describe a whole folder (dependencies, VMs, apps) stay in force below.
 func dirCat(path, name string, parent Category) Category {
-	if c, ok := dirPaths[strings.TrimPrefix(filepath.ToSlash(path), "C:")]; ok {
+	if c, ok := dirPaths[pathKey(path)]; ok {
 		return c
 	}
 	if c, ok := dirNames[name]; ok && (parent == CatOther || parent == CatCache || parent == CatCode) {
@@ -63,6 +63,21 @@ func dirCat(path, name string, parent Category) Category {
 		return CatApps
 	}
 	return parent
+}
+
+func pathKey(path string) string { return strings.TrimPrefix(filepath.ToSlash(path), "C:") }
+
+func isDirPath(path string) bool {
+	_, ok := dirPaths[pathKey(path)]
+	return ok
+}
+
+// join is filepath.Join for a name from a folder listing.
+func join(dir, name string) string {
+	if strings.HasSuffix(dir, string(filepath.Separator)) {
+		return dir + name
+	}
+	return dir + string(filepath.Separator) + name
 }
 
 func contextCat(path string) Category {

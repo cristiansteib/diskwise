@@ -16,6 +16,7 @@ func TestCodec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want.Root.Child("b").Kinds = &[NumCats]int64{CatCode: 12288}
 	var b bytes.Buffer
 	if err := Write(&b, want); err != nil {
 		t.Fatal(err)
@@ -29,6 +30,9 @@ func TestCodec(t *testing.T) {
 	if got.Root.Size != want.Root.Size || got.Cats != want.Cats || got.Ages != want.Ages || len(got.Exts) != len(want.Exts) ||
 		got.Root.Find(filepath.Join(want.Root.Name, "a", "big.bin")) == nil {
 		t.Errorf("result changed: %+v", got)
+	}
+	if KindsOf(got.Root) != KindsOf(want.Root) {
+		t.Error("kinds of small files are lost")
 	}
 	if _, err := Read(bytes.NewReader(data[:len(data)-3])); err == nil {
 		t.Error("cut data must fail")

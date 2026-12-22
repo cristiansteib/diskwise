@@ -188,20 +188,31 @@ type segment struct {
 
 // stacked draws parts of a whole in one line of exactly w cells.
 func stacked(segs []segment, w int) string {
+	ends := segmentEnds(segs, w)
+	if ends == nil {
+		return strings.Repeat(" ", max(w, 0))
+	}
+	var b strings.Builder
+	at := 0
+	for i, s := range segs {
+		b.WriteString(fg(s.color, strings.Repeat(s.char, max(0, ends[i]-at))))
+		at = max(at, ends[i])
+	}
+	return b.String()
+}
+
+// segmentEnds returns the cell after each part, or nil when all are empty.
+func segmentEnds(segs []segment, w int) (ends []int) {
 	var total, sum int64
 	for _, s := range segs {
 		total += s.size
 	}
 	if total <= 0 {
-		return strings.Repeat(" ", max(w, 0))
+		return nil
 	}
-	var b strings.Builder
-	at := 0
 	for _, s := range segs {
 		sum += s.size
-		end := int(float64(sum)/float64(total)*float64(w) + 0.5)
-		b.WriteString(fg(s.color, strings.Repeat(s.char, max(0, end-at))))
-		at = max(at, end)
+		ends = append(ends, int(float64(sum)/float64(total)*float64(w)+0.5))
 	}
-	return b.String()
+	return ends
 }

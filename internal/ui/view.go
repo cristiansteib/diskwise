@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ func (m *model) render() string {
 	if m.w < minW || m.h < minH {
 		return fmt.Sprintf("Make the window at least %d×%d.", minW, minH)
 	}
+	m.buttons = nil
 	var body []string
 	h := m.bodyHeight()
 	switch {
@@ -47,12 +49,21 @@ func (m *model) render() string {
 		body = []string{"", bold(m.theme.critical, "  The scan failed"), "  " + printable(m.err.Error()), "", "  Press r to try again or v to choose another disk."}
 	case m.res == nil:
 		body = m.viewScanning()
+	case m.tab == tabOverview && m.inKind:
+		body = m.split(m.viewKind(m.listWidth()), m.viewNodeHint(m.selected()))
 	case m.tab == tabOverview:
 		body = m.viewOverview(h)
 	case m.tab == tabExplore:
 		body = m.split(m.viewExplore(m.listWidth()), m.viewNodeHint(m.selected()))
 	case m.tab == tabClean:
-		body = m.split(m.viewClean(m.listWidth()), m.viewFinding())
+		hint := m.viewFinding()
+		if m.jobs != nil {
+			hint = m.viewJobs()
+		}
+		body = m.split(m.viewClean(m.listWidth()), hint)
+		if m.stripHeight() > 0 {
+			body = append(m.viewStrip(), body...)
+		}
 	case m.tab == tabBig:
 		body = m.split(m.viewBig(m.listWidth()), m.viewNodeHint(m.selected()))
 	default:
@@ -62,6 +73,9 @@ func (m *model) render() string {
 }
 
 func (m *model) bodyHeight() int { return m.h - 4 }
+
+// paneHeight is what the list and its hint have.
+func (m *model) paneHeight() int { return m.bodyHeight() - m.stripHeight() }
 
 func (m *model) wide() bool { return m.w >= 100 }
 
@@ -74,18 +88,18 @@ func (m *model) listWidth() int {
 
 // listHeight is the number of rows below the two title lines of a list.
 func (m *model) listHeight() int {
-	h := m.bodyHeight() - 2
+	h := m.paneHeight() - 2
 	if !m.wide() {
 		h -= m.hintHeight() + 1
 	}
 	return max(1, h)
 }
 
-func (m *model) hintHeight() int { return min(10, m.bodyHeight()/2) }
+func (m *model) hintHeight() int { return min(10, m.paneHeight()/2) }
 
 // split puts the hint beside the list, or below it in a narrow window.
 func (m *model) split(list, hint []string) []string {
-	h, lw := m.bodyHeight(), m.listWidth()
+	h, lw := m.paneHeight(), m.listWidth()
 	if m.wide() {
 		rule := strings.TrimSuffix(strings.Repeat(fg(m.theme.track, " │ ")+"\n", h), "\n")
 		s := lipgloss.JoinHorizontal(lipgloss.Top, block(list, lw, h), rule, block(hint, m.w-lw-3, h))
@@ -128,7 +142,7 @@ func (m *model) header() string {
 	}
 	right := ""
 	if m.res != nil {
-		right = fmt.Sprintf("%s free ", human(m.volume.Free))
+		right = fmt.Sprintf("%s free ", human(int64(m.live.free)))
 		if m.freed > 0 {
 			right = "freed " + human(m.freed) + " · " + right
 		}
@@ -152,12 +166,15 @@ func (m *model) footer() string {
 		status = fg(t.dim, "Freed "+human(m.freed)+", in the trash "+human(m.trashed))
 	}
 	keys := map[int]string{
-		tabOverview: "enter clean up · tab next · v disks · r rescan · ? help · q quit",
+		tabOverview: "↑ ↓ enter or click to open · tab next · v disks · r rescan · ? help · q quit",
 		tabExplore:  "→ open · ← up · x to trash · o show in folder · ? help · q quit",
 		tabClean:    "← → level · space mark · enter open · / filter · c clean · ? help · q quit",
 		tabBig:      "enter explore · x to trash · o show in folder · ? help · q quit",
 		tabCharts:   "tab next · v disks · r rescan · ? help · q quit",
 	}[m.tab]
+	if m.tab == tabOverview && m.inKind {
+		keys = "enter explore · ← back · o show in folder · ? help · q quit"
+	}
 	switch m.overlay {
 	case overlayConfirm:
 		keys = "y clean now · n cancel"
@@ -209,17 +226,21 @@ func (m *model) viewOverview(h int) []string {
 		fmt.Sprintf(" %s  %s", bold(t.text, printable(v.Name)),
 			fg(t.dim, fmt.Sprintf("%s used of %s (%s) · %s free", human(v.Used()), human(v.Total), pct(v.Used(), v.Total), human(v.Free)))),
 	}
-	var segs []segment
-	for i, s := range m.res.Cats {
-		segs = append(segs, segment{s, t.cats[i], "█"})
-	}
-	segs = append(segs, segment{m.unseen(), t.dim, "░"}, segment{v.Free, t.track, "·"})
-	line := " " + stacked(segs, w)
+	line := " " + stacked(m.segments(), w)
 	out = append(out, line, line, "")
 
 	colW := w
 	if m.wide() {
 		colW = (w - 3) / 2
+	}
+	// Links hold the line in their column; the columns are placed at the end.
+	var leftLinks, rightLinks []link
+	selected := m.link
+	mark := func(s string) string {
+		if len(leftLinks)+len(rightLinks) == selected {
+			return m.pick(s)
+		}
+		return s
 	}
 	left := []string{m.section("What uses the space")}
 	legend := func(c color.Color, char, name string, size int64) {
@@ -227,7 +248,9 @@ func (m *model) viewOverview(h int) []string {
 	}
 	for i, s := range m.res.Cats {
 		if s > 0 {
-			legend(t.cats[i], "█", scan.Category(i).String(), s)
+			k := scan.Category(i)
+			left = append(left, " "+fg(t.cats[i], "██")+mark(" "+pad(k.String(), colW-22)+padLeft(human(s), 9)+padLeft(pct(s, v.Total), 6)))
+			leftLinks = append(leftLinks, link{y: len(left) - 1, open: func() { m.openKind(k) }})
 		}
 	}
 	name := "Not visible to this scan"
@@ -236,9 +259,6 @@ func (m *model) viewOverview(h int) []string {
 	}
 	legend(t.dim, "░", name, m.unseen())
 	legend(t.track, "·", "Free", v.Free)
-	if m.freed+m.trashed > 0 {
-		left = append(left, "", " "+fg(t.dim, "Kinds show the scan before cleaning. Press r to update."))
-	}
 	if m.res.Unreadable > 0 {
 		left = append(left, "")
 		msg := fmt.Sprintf("%s folders could not be read. %s", count(m.res.Unreadable), howAdmin())
@@ -250,7 +270,17 @@ func (m *model) viewOverview(h int) []string {
 		}
 	}
 
-	right := append([]string{m.section("What you can clean, by level")}, m.levelBars(colW)...)
+	right := []string{m.section("What you can clean, by level")}
+	sums := m.levelSums()
+	for i, s := range m.levelBars(colW) {
+		l := rules.Leftovers + rules.Level(i)
+		if sums[l] == 0 {
+			right = append(right, s)
+			continue
+		}
+		right = append(right, mark(s))
+		rightLinks = append(rightLinks, link{y: len(right) - 1, open: func() { m.openClean(l, "") }})
+	}
 	right = append(right, "", m.section("Biggest opportunities"))
 	kinds := map[string]int64{}
 	level := map[string]rules.Level{}
@@ -269,7 +299,8 @@ func (m *model) viewOverview(h int) []string {
 		return names[i] < names[j]
 	})
 	for _, k := range names[:min(8, len(names))] {
-		right = append(right, " "+m.badge(level[k])+" "+pad(k, colW-14)+padLeft(human(kinds[k]), 10))
+		right = append(right, mark(" "+m.badge(level[k])+" "+pad(k, colW-14)+padLeft(human(kinds[k]), 10)))
+		rightLinks = append(rightLinks, link{y: len(right) - 1, open: func() { m.openClean(level[k], k) }})
 	}
 	if len(m.volumes) > 1 {
 		right = append(right, "", m.section("Disks"))
@@ -277,14 +308,81 @@ func (m *model) viewOverview(h int) []string {
 			right = append(right, " "+pad(printable(d.Name), 20)+bar(d.Used(), d.Total, colW-37, t.accent, t.track)+padLeft(human(d.Free)+" free", 15))
 		}
 	}
+	m.links = nil
+	place := func(ls []link, x, y, from, to int) {
+		for _, l := range ls {
+			if l.y >= from && l.y < to && y+l.y-from < h {
+				m.links = append(m.links, link{x: x, y: y + l.y - from, w: colW, open: l.open})
+			}
+		}
+	}
 	if m.wide() {
+		place(leftLinks, 0, len(out), 0, len(left))
+		place(rightLinks, colW+3, len(out), 0, len(right))
 		rows := h - len(out)
 		s := lipgloss.JoinHorizontal(lipgloss.Top, block(left, colW, rows), "   ", block(right, colW, rows))
 		return append(out, strings.Split(s, "\n")...)
 	}
 	// Narrow: what can be cleaned matters more than the legend.
+	place(leftLinks, 0, len(out)+7, 0, len(left))
+	place(rightLinks, 0, len(out), 0, 6)
 	return append(append(append(out, right[:6]...), ""), left...)
 }
+
+func (m *model) segments() (segs []segment) {
+	for i, s := range m.res.Cats {
+		segs = append(segs, segment{s, m.theme.cats[i], "█"})
+	}
+	return append(segs, segment{m.unseen(), m.theme.dim, "░"}, segment{m.volume.Free, m.theme.track, "·"})
+}
+
+// clickBar opens the category at a cell of the bar over the overview.
+func (m *model) clickBar(x int) {
+	for i, end := range segmentEnds(m.segments(), m.w-2) {
+		if x < end {
+			if x >= 0 && i < int(scan.NumCats) {
+				m.openKind(scan.Category(i))
+			}
+			return
+		}
+	}
+}
+
+// viewKind lists where one category uses space.
+func (m *model) viewKind(w int) []string {
+	t := m.theme
+	out := []string{" " + fg(t.dim, "Overview › ") + fg(t.cats[m.kind], "██") + " " + bold(t.text, m.kind.String()) + "  " + fg(t.dim, human(m.inTotal))}
+	var listed int64
+	for _, p := range m.places {
+		listed += p.Size
+	}
+	about := fmt.Sprintf("%s places over 1 MB", count(int64(len(m.places))))
+	if small := m.inTotal - listed; small > 0 {
+		about += " · " + human(small) + " in smaller ones"
+	}
+	// A scan by an older admin scanner does not say of which kind small files are.
+	if missing := m.res.Cats[m.kind] - m.inTotal; m.oldScan() && missing > scan.BigFile {
+		about = "Without " + human(missing) + " in small files: update the admin scanner (see README)"
+	}
+	out = append(out, " "+fg(t.dim, about))
+	if len(m.places) == 0 {
+		return append(out, "", fg(t.dim, "  Nothing over 1 MB."))
+	}
+	barW := max(8, w/6)
+	from, to := m.window(len(m.places))
+	for i := from; i < to; i++ {
+		p := m.places[i]
+		name := printable(m.short(p.Node.Path()))
+		if p.Node.Dir {
+			name += "/"
+		}
+		s := padLeft(human(p.Size), 9) + " " + bar(p.Size, m.places[0].Size, barW, t.cats[m.kind], t.track) + "  " + tail(name, w-barW-14)
+		out = append(out, m.line(i == m.cur[m.tab].at, s, w))
+	}
+	return out
+}
+
+func (m *model) oldScan() bool { return m.freed+m.trashed == 0 && !m.res.Root.HasKinds() }
 
 func (m *model) wholeDisks() bool {
 	for _, r := range m.roots {
@@ -301,14 +399,17 @@ func (m *model) wholeDisks() bool {
 
 func (m *model) badge(l rules.Level) string { return bold(m.theme.level(l), fmt.Sprint(int(l))) }
 
-// levelBars shows how much each level frees.
-func (m *model) levelBars(w int) (out []string) {
-	var sums [rules.NumLevels]int64
-	var most int64
+func (m *model) levelSums() (sums [rules.NumLevels]int64) {
 	for _, f := range m.finds {
 		sums[f.Level()] += f.Size()
-		most = max(most, sums[f.Level()])
 	}
+	return sums
+}
+
+// levelBars shows how much each level frees.
+func (m *model) levelBars(w int) (out []string) {
+	sums := m.levelSums()
+	most := slices.Max(sums[rules.Leftovers:])
 	for l := rules.Leftovers; l < rules.NumLevels; l++ {
 		out = append(out, " "+m.badge(l)+" "+pad(l.String(), 11)+bar(sums[l], most, w-25, m.theme.level(l), m.theme.track)+padLeft(human(sums[l]), 10))
 	}
@@ -327,7 +428,16 @@ func (m *model) line(selected bool, s string, w int) string {
 	if !selected {
 		return pad("  "+s, w)
 	}
-	return lipgloss.NewStyle().Foreground(m.theme.text).Background(m.theme.selBG).Bold(true).Render(pad("› "+ansi.Strip(s), w))
+	return m.solid(pad("› "+ansi.Strip(s), w))
+}
+
+func (m *model) solid(s string) string {
+	return lipgloss.NewStyle().Foreground(m.theme.text).Background(m.theme.selBG).Bold(true).Render(s)
+}
+
+// pick highlights the selected line of the overview.
+func (m *model) pick(s string) string {
+	return m.solid("›" + strings.TrimPrefix(ansi.Strip(s), " "))
 }
 
 func (m *model) window(n int) (int, int) {
@@ -394,8 +504,11 @@ func (m *model) viewClean(w int) []string {
 		marked += f.Size()
 	}
 	// The first line is a slider: each step includes the ones before it.
+	y := headerHeight + m.stripHeight()
 	slider := " " + fg(t.dim, "◀ ")
+	m.buttons = append(m.buttons, link{x: 0, y: y, w: 3, key: "left"})
 	for l := rules.Leftovers; l <= rules.MaxCleaned; l++ {
+		m.buttons = append(m.buttons, link{x: ansi.StringWidth(slider), y: y, w: 3, key: levelKey + fmt.Sprint(int(l))})
 		if l <= m.level {
 			slider += bold(t.level(l), "●"+fmt.Sprint(int(l)))
 		} else {
@@ -405,7 +518,13 @@ func (m *model) viewClean(w int) []string {
 			slider += fg(t.track, "──")
 		}
 	}
+	m.buttons = append(m.buttons, link{x: ansi.StringWidth(slider), y: y, w: 3, key: "right"})
 	slider += fg(t.dim, " ▶  ") + bold(t.text, human(marked)) + fg(t.dim, fmt.Sprintf(" marked, %d items", len(m.marked)))
+	if len(m.marked) > 0 && !m.working {
+		if x := w - 9; ansi.StringWidth(slider) < x {
+			slider = pad(slider, x) + m.button("Clean", "c", x, y)
+		}
+	}
 	about := "Choose with ← → how deep to clean, or mark single lines."
 	if m.level > 0 {
 		about = "Up to " + m.level.String() + ": " + m.level.About()
@@ -626,7 +745,7 @@ func (m *model) viewCharts(h int) []string {
 	})
 	left := append(append(kinds, ""), ages...)
 	if m.freed+m.trashed > 0 {
-		left = append(left, "", " "+fg(t.dim, "These charts show the scan before cleaning. Press r to update."))
+		left = append(left, "", " "+fg(t.dim, "Ages and extensions show the scan before cleaning. Press r to update."))
 	}
 	if !m.wide() {
 		return append(append(left, ""), exts...)
@@ -648,7 +767,11 @@ func (m *model) viewConfirm(h int) []string {
 			del += j.size
 		}
 	}
-	out := []string{"", m.section(fmt.Sprintf("Clean %d items, %s?", len(m.pending), human(del+trash))), ""}
+	out := []string{""}
+	if m.stripHeight() > 0 {
+		out = m.viewStrip()
+	}
+	out = append(out, m.section(fmt.Sprintf("Clean %d items, %s?", len(m.pending), human(del+trash))), "")
 	if del > 0 {
 		out = append(out, " "+fg(t.critical, "✕ "+human(del)+" is deleted for good"))
 	}
@@ -677,7 +800,8 @@ func (m *model) viewConfirm(h int) []string {
 		}
 		out = append(out, " "+fg(c, pad(how, 9))+padLeft(human(j.size), 9)+"  "+tail(printable(what), m.w-24))
 	}
-	return append(out, "", " "+bold(t.text, "Press y to clean, n to cancel."))
+	y := headerHeight + len(out) + 1
+	return append(out, "", " "+m.button("y  Clean now", "y", 1, y)+"   "+m.button("n  Cancel", "n", 18, y))
 }
 
 func (m *model) viewVolumes() []string {
@@ -696,7 +820,7 @@ func (m *model) viewVolumes() []string {
 func (m *model) viewHelp() []string {
 	out := []string{"", m.section("Keys"), ""}
 	for _, k := range [][2]string{
-		{"1-5, tab", "switch tabs"}, {"↑ ↓, j k", "move"}, {"→ ←", "open a folder, go up"},
+		{"1-5, tab", "switch tabs"}, {"↑ ↓, j k", "move"}, {"→ ←", "open a folder, go up"}, {"click", "select a line; click it again to open it; click [ ] to mark it"},
 		{"← →", "in Clean up: choose how deep to clean, level 1 to 4"},
 		{"space", "mark or unmark a line, a group or a whole level"}, {"enter", "open a group or folder"}, {"e", "show the item in Explore"}, {"/", "filter the clean-up list"}, {"c", "clean what is marked (asks first)"},
 		{"x", "move the selected file or folder to the trash (asks first)"}, {"o", "show in the file manager"},

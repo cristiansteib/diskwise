@@ -38,6 +38,9 @@ const (
 	overlayVolumes
 )
 
+// levelKey and a number stand for a click on a level.
+const levelKey = "level "
+
 type cursor struct{ at, top int }
 
 // move changes the position and keeps it inside n rows and the window.
@@ -61,6 +64,9 @@ type job struct {
 	again rules.Again
 	paths []string // measured again afterwards
 	run   func(clean.User) error
+	kinds [scan.NumCats]int64
+	gone  int64 // what it cleaned
+	err   error
 }
 
 type model struct {
@@ -90,17 +96,34 @@ type model struct {
 	filter  string
 	typing  bool // the filter is being typed
 	big     []*scan.Node
+	links   []link // what the overview on screen can open
+	link    int    // the selected one
+	kind    scan.Category
+	inKind  bool // the overview shows the places of kind
+	places  []scan.Place
+	inTotal int64 // space of kind, with places too small to list
 	freed   int64
 	trashed int64
 
 	overlay overlay
 	volCur  cursor
 	picked  map[string]bool // disks marked in the disk list
+	buttons []link          // on screen now
 	pending []job
-	queue   []job
+	jobs    []job // the running or last cleanup
+	at      int   // the running one of jobs
+	free    int64 // free space when it started
 	working bool
+	live    live
 	status  string
 	failed  bool
+}
+
+// link is a line of the overview that opens something.
+type link struct {
+	x, y, w int
+	open    func()
+	key     string // a button presses this key instead
 }
 
 type (
@@ -181,6 +204,7 @@ func (m *model) startScan() tea.Cmd {
 	m.cur = [numTabs]cursor{}
 	m.freed, m.trashed, m.status, m.failed = 0, 0, "", false
 	m.level, m.filter, m.typing = 0, "", false
+	m.link, m.inKind, m.places = 0, false, nil
 	progs := make([]*scan.Progress, len(m.roots))
 	for i := range progs {
 		progs[i] = &scan.Progress{}
@@ -201,6 +225,14 @@ func (m *model) startScan() tea.Cmd {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.handle(msg)
+	if a := m.animate(); a != nil {
+		return m, tea.Batch(cmd, a)
+	}
+	return m, cmd
+}
+
+func (m *model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -209,22 +241,31 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.theme = newTheme(msg.IsDark())
 	case tickMsg:
 		if int(msg) == m.scanID && m.res == nil && m.err == nil {
-			return m, tick(m.scanID)
+			return tick(m.scanID)
 		}
 	case scannedMsg:
 		if msg.id != m.scanID {
-			return m, nil
+			return nil
 		}
 		m.res, m.finds, m.big, m.volume, m.volumes, m.err = msg.res, msg.finds, msg.big, msg.vol, msg.vols, msg.err
 		if m.res != nil {
 			m.dir = m.res.Root
+			m.live = live{free: float64(m.volume.Free)}
 			m.buildRows()
 			if m.res.Warning != "" {
 				m.fail(errors.New(m.res.Warning))
 			}
 		}
+	case liveMsg:
+		m.live.running = false
+		return m.step()
+	case volumeMsg:
+		m.live.asking = false
+		if m.working {
+			m.volume = scan.Volume(msg)
+		}
 	case cleanedMsg:
-		return m, m.cleaned(msg)
+		return m.cleaned(msg)
 	case openedMsg:
 		if msg.err != nil {
 			m.fail(msg.err)
@@ -239,22 +280,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.MouseClickMsg:
-		if m.overlay == overlayNone && msg.Y == 0 {
-			if t := tabAt(msg.X); t >= 0 {
-				m.tab = t
-				m.move(0)
-			}
+		if msg.Button == tea.MouseLeft {
+			return m.click(msg.X, msg.Y)
 		}
 	case tea.KeyPressMsg:
-		return m, m.key(msg.String())
+		return m.key(msg.String())
 	}
-	return m, nil
+	return nil
 }
 
 func (m *model) fail(err error) { m.status, m.failed = err.Error(), true }
 func (m *model) say(s string)   { m.status, m.failed = s, false }
 
 func (m *model) key(k string) tea.Cmd {
+	if !m.working {
+		m.jobs = nil // the result was seen
+	}
 	if k == "ctrl+c" {
 		return tea.Quit
 	}
@@ -266,7 +307,7 @@ func (m *model) key(k string) tea.Cmd {
 		switch k {
 		case "y":
 			m.overlay = overlayNone
-			m.queue, m.pending = m.pending, nil
+			m.jobs, m.at, m.pending = m.pending, 0, nil
 			return m.next()
 		case "n", "esc", "q":
 			m.overlay, m.pending = overlayNone, nil
@@ -365,6 +406,23 @@ func (m *model) key(k string) tea.Cmd {
 	if m.res == nil {
 		return nil
 	}
+	if l, ok := strings.CutPrefix(k, levelKey); ok {
+		m.setLevel(rules.Level(l[0] - '0'))
+		return nil
+	}
+	if m.tab == tabOverview && !m.inKind {
+		switch k {
+		case "up", "k":
+			m.link = max(0, m.link-1)
+		case "down", "j":
+			m.link = min(m.link+1, len(m.links)-1)
+		case "enter", "right", "l":
+			if m.link < len(m.links) {
+				m.links[m.link].open()
+			}
+		}
+		return nil
+	}
 	page := max(1, m.listHeight()-1)
 	switch k {
 	case "up", "k":
@@ -400,11 +458,13 @@ func (m *model) key(k string) tea.Cmd {
 				m.setLevel(m.level + 1)
 			}
 		case tabOverview:
-			m.tab = tabClean
+			m.explore(m.selected())
 		}
 	case "left", "h", "backspace":
 		if m.tab == tabExplore && m.dir.Parent != nil {
 			m.explore(m.dir)
+		} else if m.tab == tabOverview {
+			m.inKind = false
 		} else if m.tab == tabClean && k != "backspace" {
 			m.setLevel(m.level - 1)
 		}
@@ -417,7 +477,9 @@ func (m *model) key(k string) tea.Cmd {
 			m.typing = true
 		}
 	case "esc":
-		if m.filter != "" {
+		if m.tab == tabOverview {
+			m.inKind = false
+		} else if m.filter != "" {
 			m.filter = ""
 			m.buildRows()
 			m.move(0)
@@ -430,6 +492,90 @@ func (m *model) key(k string) tea.Cmd {
 		m.askClean()
 	}
 	return nil
+}
+
+// click presses a button, opens a tab, or opens a line of the overview. In a
+// list it selects a line, and opens it when it is selected already.
+func (m *model) click(x, y int) tea.Cmd {
+	for _, b := range m.buttons {
+		if y == b.y && x >= b.x && x < b.x+b.w {
+			return m.key(b.key)
+		}
+	}
+	if m.overlay != overlayNone {
+		return nil
+	}
+	if y == 0 {
+		if t := tabAt(x); t >= 0 {
+			if t == m.tab {
+				m.inKind = false
+			}
+			m.tab = t
+			m.move(0)
+		}
+		return nil
+	}
+	if m.res == nil {
+		return nil
+	}
+	y -= headerHeight
+	if m.tab == tabOverview && !m.inKind {
+		if y == 1 || y == 2 {
+			m.clickBar(x - 1)
+			return nil
+		}
+		for i, l := range m.links {
+			if y == l.y && x >= l.x && x < l.x+l.w {
+				m.link = i
+				l.open()
+				break
+			}
+		}
+		return nil
+	}
+	y -= m.stripHeight()
+	i := m.cur[m.tab].top + y - 2 // two title lines
+	if x >= m.listWidth() || y < 2 || y-2 >= m.listHeight() || i >= m.rows() {
+		return nil
+	}
+	by := i - m.cur[m.tab].at
+	m.move(by)
+	if m.tab == tabClean {
+		box := 2 // where its [ ] is
+		if r := m.rowList[i]; r.child {
+			box = 8
+		} else if r.title != "" {
+			box = 4
+		}
+		if x >= box && x < box+3 {
+			m.toggle(m.rowList[i])
+			m.move(i - m.cur[m.tab].at)
+			return nil
+		}
+	}
+	if by == 0 {
+		return m.key("enter")
+	}
+	return nil
+}
+
+// openKind lists the places of a category.
+func (m *model) openKind(k scan.Category) {
+	m.kind, m.inKind, m.cur[tabOverview] = k, true, cursor{}
+	m.places, m.inTotal = scan.Places(m.res.Root, k, m.user.Home)
+}
+
+// openClean shows a level of the clean-up list, or one kind of thing in it.
+func (m *model) openClean(l rules.Level, title string) {
+	m.tab, m.filter, m.closed[l] = tabClean, "", false
+	m.buildRows()
+	for i, r := range m.rowList {
+		if r.level == l && r.title == title && !r.child {
+			m.cur[tabClean] = cursor{}
+			m.move(i)
+			return
+		}
+	}
 }
 
 // row is a line of the clean-up list: a level, a group of similar things, or
@@ -586,6 +732,10 @@ func (m *model) explore(n *scan.Node) {
 
 func (m *model) rows() int {
 	switch m.tab {
+	case tabOverview:
+		if m.inKind {
+			return len(m.places)
+		}
 	case tabExplore:
 		if m.dir != nil {
 			return len(m.dir.Children)
@@ -606,6 +756,8 @@ func (m *model) selected() *scan.Node {
 	}
 	i := m.cur[m.tab].at
 	switch m.tab {
+	case tabOverview:
+		return m.places[i].Node
 	case tabExplore:
 		return m.dir.Children[i]
 	case tabClean:
@@ -652,7 +804,7 @@ func (m *model) askTrash() {
 		m.fail(err)
 		return
 	}
-	m.pending = []job{{title: n.Name, size: n.Size, trash: true, paths: []string{p},
+	m.pending = []job{{title: n.Name, size: n.Size, trash: true, paths: []string{p}, kinds: scan.KindsOf(n),
 		run: func(u clean.User) error { return u.Trash(p) }}}
 	m.overlay = overlayConfirm
 }
@@ -670,7 +822,7 @@ func (m *model) askClean() {
 		if !m.marked[f] {
 			continue
 		}
-		j := job{title: f.Title, size: f.Size(), trash: f.Trashes(), purge: f.Purge, cmd: f.Cmd, again: f.Again, run: f.Clean}
+		j := job{title: f.Title, size: f.Size(), trash: f.Trashes(), purge: f.Purge, cmd: f.Cmd, again: f.Again, run: f.Clean, kinds: m.kindsOf(f)}
 		for _, n := range f.Nodes {
 			j.paths = append(j.paths, n.Path())
 		}
@@ -685,14 +837,14 @@ func (m *model) askClean() {
 	m.overlay = overlayConfirm
 }
 
-// next runs the first queued job. Jobs run one at a time.
+// next runs the job at m.at. Jobs run one at a time.
 func (m *model) next() tea.Cmd {
-	if len(m.queue) == 0 {
-		m.working = false
+	if m.at >= len(m.jobs) {
+		m.working, m.level = false, 0
 		return nil
 	}
-	j := m.queue[0]
-	m.queue = m.queue[1:]
+	j := m.jobs[m.at]
+	m.free = m.volume.Free
 	m.working = true
 	if !m.failed {
 		m.say(fmt.Sprintf("Cleaning %s…", printable(j.title)))
@@ -724,6 +876,14 @@ func (m *model) cleaned(msg cleanedMsg) tea.Cmd {
 		if fresh != nil {
 			gone -= fresh.Size
 		}
+		for k, was := range scan.KindsOf(n) {
+			m.res.Cats[k] = max(0, m.res.Cats[k]-was)
+		}
+		if fresh != nil {
+			for k, is := range scan.KindsOf(fresh) {
+				m.res.Cats[k] += is
+			}
+		}
 		m.dropBig(n)
 		for a := m.dir; a != nil; a = a.Parent {
 			if a == n && n.Parent != nil {
@@ -733,6 +893,8 @@ func (m *model) cleaned(msg cleanedMsg) tea.Cmd {
 		n.Replace(fresh)
 		m.updateFinds(n, fresh)
 	}
+	m.jobs[m.at].gone, m.jobs[m.at].err = gone, msg.err
+	m.at++
 	if msg.job.trash {
 		m.trashed += gone
 	} else {
@@ -740,12 +902,15 @@ func (m *model) cleaned(msg cleanedMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		m.fail(fmt.Errorf("%s: %w", msg.job.title, msg.err))
-	} else if !m.failed || len(m.queue) == 0 && !m.working {
+	} else if !m.failed {
 		verb := "Freed"
 		if msg.job.trash {
 			verb = "Moved to the trash:"
 		}
 		m.say(fmt.Sprintf("%s %s · %s", verb, human(gone), printable(msg.job.title)))
+	}
+	if m.inKind { // its nodes may be gone
+		m.places, m.inTotal = scan.Places(m.res.Root, m.kind, m.user.Home)
 	}
 	for t := range m.cur {
 		saved := m.tab
@@ -798,6 +963,7 @@ func (m *model) updateFinds(old, fresh *scan.Node) {
 		if touched {
 			f.Nodes = nodes
 			delete(m.marked, f)
+			delete(m.live.kinds, f)
 			if f.Size() < rules.MinSize {
 				continue
 			}

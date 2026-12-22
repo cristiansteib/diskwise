@@ -36,7 +36,11 @@ diskwise clean --level 2     # what level 2 would clean; add --yes to do it
 diskwise help                # all commands
 ```
 
-In the app, `?` lists the keys. The commands print JSON with `--json`.
+Everything in the app works with the mouse and the keyboard. In Overview, open a
+kind of file to see its biggest places, or a level to see what it cleans. In
+Clean up, a chart shows what you marked by kind, and shrinks while it is cleaned.
+
+`?` lists the keys. The commands print JSON with `--json`.
 
 ## Levels
 
@@ -71,6 +75,7 @@ Without admin rights, some system folders cannot be measured.
   installs `diskwise-scan`, a root-owned program that only measures, and a sudo
   rule for that program alone. Any program that runs as you can then read the
   names and sizes of all files, but not their content.
+- The scanner is not updated with the app. Run the same command to update it.
 - macOS also needs Full Disk Access for your terminal: System Settings >
   Privacy & Security.
 - Windows: run `diskwise` in an administrator terminal.

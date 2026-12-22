@@ -26,7 +26,8 @@ type Node struct {
 	Files      int64
 	SmallSize  int64 // files under BigFile directly in this directory
 	SmallCount int64
-	Newest     int64 // newest file modification, unix seconds
+	Newest     int64           // newest file modification, unix seconds
+	Kinds      *[NumCats]int64 // SmallSize by category, where files have their own
 	Marks      Mark
 	Dir        bool
 	Unreadable bool
@@ -311,6 +312,12 @@ func (s *scanner) dir(n *Node, path string, cat Category) {
 		} else {
 			n.SmallSize += st.size
 			n.SmallCount++
+			if cat == CatOther {
+				if n.Kinds == nil {
+					n.Kinds = new([NumCats]int64)
+				}
+				n.Kinds[fileCat(fi.Name(), cat)] += st.size
+			}
 		}
 		if mt > n.Newest && mt <= s.now {
 			n.Newest = mt
