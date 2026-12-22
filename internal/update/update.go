@@ -67,10 +67,14 @@ func (u *Updater) Latest(ctx context.Context) (string, error) {
 	// The page of the latest release redirects to its tag. Unlike the API,
 	// it has no limit for users without a login.
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u.Base+"/latest", nil)
+	// GitHub may answer from a cache that still holds an older release, also
+	// with "no-cache". An address that nobody asked before is not in it.
+	address := fmt.Sprintf("%s/latest?t=%d", u.Base, time.Now().UnixNano())
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, address, nil)
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Accept", "*/*")
 	res, err := client.Do(req)
 	if err != nil {
 		return "", err

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 const program = "the new program"
@@ -72,6 +73,27 @@ func TestLatest(t *testing.T) {
 	}
 	if u.Current = "dev"; u.Released() {
 		t.Error("a local build must not update itself")
+	}
+}
+
+// A cache in front of the releases must not hide a new one.
+func TestLatestIsNotCached(t *testing.T) {
+	tag, cache := "v1.0.0", map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := cache[r.URL.String()]; !ok {
+			cache[r.URL.String()] = tag
+		}
+		http.Redirect(w, r, "/tag/"+cache[r.URL.String()], http.StatusFound)
+	}))
+	defer srv.Close()
+	u := &Updater{Base: srv.URL, Current: "1.0.0"}
+	if v, err := u.Latest(context.Background()); v != "" || err != nil {
+		t.Fatal(v, err)
+	}
+	time.Sleep(20 * time.Millisecond) // the clock of Windows is coarse
+	tag = "v1.1.0"
+	if v, err := u.Latest(context.Background()); v != "1.1.0" || err != nil {
+		t.Errorf("%q %v, want 1.1.0", v, err)
 	}
 }
 
