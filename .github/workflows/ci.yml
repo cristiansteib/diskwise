@@ -1,0 +1,46 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v10
+      - run: shellcheck install.sh
+      - run: GOOS=windows go vet ./... && GOOS=darwin go vet ./...
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS minutes cost ten times more, so it runs for releases and by hand.
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Run the program
+        run: |
+          go build -o bin/ .
+          ./bin/diskwise version
+          ./bin/diskwise disks
+          ./bin/diskwise summary -n 25
+          ./bin/diskwise clean --level 2
+        shell: bash
