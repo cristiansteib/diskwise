@@ -127,6 +127,7 @@ type model struct {
 	latest   string // a newer version, when there is one
 	checked  bool   // latest is known
 	updating bool   // the user wants latest
+	reopen   func() // what to open after the first scan
 }
 
 // link is a line of the overview that opens something.
@@ -166,7 +167,7 @@ type (
 func Run(roots []string, u clean.User, up *update.Updater) (bool, error) {
 	m := newModel(roots, u)
 	m.up = up
-	if len(roots) == 0 {
+	if !m.loadScreen() && len(roots) == 0 {
 		m.volumes = scan.Volumes()
 		m.roots = []string{scan.SystemRoot()}
 		if len(m.volumes) > 1 {
@@ -176,6 +177,9 @@ func Run(roots []string, u clean.User, up *update.Updater) (bool, error) {
 	_, err := tea.NewProgram(m).Run()
 	if m.cancel != nil {
 		m.cancel()
+	}
+	if m.updating {
+		err = errors.Join(err, m.saveScreen())
 	}
 	return m.updating, err
 }
@@ -296,6 +300,10 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 			m.dir = m.res.Root
 			m.live = live{free: float64(m.volume.Free)}
 			m.buildRows()
+			if m.reopen != nil {
+				m.reopen()
+				m.reopen = nil
+			}
 			if m.res.Warning != "" {
 				m.fail(errors.New(m.res.Warning))
 			}

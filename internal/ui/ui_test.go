@@ -432,6 +432,29 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// After an update the app shows the same disks and the same list.
+func TestResume(t *testing.T) {
+	m := fixture(t)
+	m.progs = []*scan.Progress{{}}
+	m.openKind(scan.CatCache)
+	t.Setenv(resumeEnv, "")
+	if err := m.saveScreen(); err != nil {
+		t.Fatal(err)
+	}
+	n := newModel(nil, m.user)
+	if !n.loadScreen() || len(n.roots) != 1 || n.roots[0] != m.roots[0] || os.Getenv(resumeEnv) != "" {
+		t.Fatalf("roots %v", n.roots)
+	}
+	n.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	n.Update(scannedMsg{res: m.res, finds: m.finds})
+	if !n.inKind || n.kind != scan.CatCache {
+		t.Error("the category must open again")
+	}
+	if newModel(nil, m.user).loadScreen() {
+		t.Error("nothing is saved now")
+	}
+}
+
 func TestNamesCannotSendEscapes(t *testing.T) {
 	m := fixture(t)
 	m.tab = tabBig

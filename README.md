@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.ps1 | 
 ```
 
 The app updates itself when it starts. While it runs, it shows its version at the
-bottom, and `u` installs a newer one. Set `DISKWISE_NO_UPDATE=1` to turn this off.
+bottom, and `u` installs a newer one and opens it on the same screen. Set `DISKWISE_NO_UPDATE=1` to turn this off.
 A copy installed by mise is updated by mise.
 
 ## Use
