@@ -274,11 +274,11 @@ func TestClickOverview(t *testing.T) {
 		if !m.inKind || m.kind != scan.CatCache || len(m.places) < 2 {
 			t.Fatalf("width %d: kind %v %s, %d places", w, m.inKind, m.kind, len(m.places))
 		}
-		click("cache/two") // selects
+		click(filepath.Join("cache", "two")) // selects
 		if m.tab != tabOverview || m.selected().Name != "two" {
 			t.Fatalf("width %d: %s selected", w, m.selected().Name)
 		}
-		click("cache/two") // opens
+		click(filepath.Join("cache", "two")) // opens
 		if m.tab != tabExplore || m.selected().Name != "two" {
 			t.Fatalf("width %d: tab %d", w, m.tab)
 		}
