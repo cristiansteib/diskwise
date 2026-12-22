@@ -48,11 +48,19 @@ func (u User) Command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// Run executes a cleanup command and returns its last output on failure.
-func (u User) Run(args []string) error {
+// Run executes a cleanup command, with extra variables such as "A=b". On
+// failure it returns the last output.
+func (u User) Run(args []string, env ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	out, err := u.Command(ctx, args...).CombinedOutput()
+	cmd := u.Command(ctx, args...)
+	if env != nil {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, env...)
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
 		return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, lines[len(lines)-1])
@@ -106,8 +114,8 @@ func (u User) Check(path string) error {
 	if _, err := os.Lstat(path); err != nil {
 		return err
 	}
-	if isMount(path, parent) {
-		return fmt.Errorf("%s is a mounted disk", path)
+	if m := mountIn(path); m != "" {
+		return fmt.Errorf("a disk is mounted at %s", m)
 	}
 	return nil
 }

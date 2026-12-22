@@ -51,7 +51,7 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 
 
 if [ -n "$uninstall" ]; then
 	rm -f "$bin/diskwise"
-	if [ -e "$helper" ]; then as_root "rm -f '$rule' '$helper'"; fi
+	if [ -e "$helper" ] || [ -e "$rule" ]; then as_root "rm -f '$rule' '$helper'"; fi
 	echo "Removed."
 	exit 0
 fi
@@ -89,7 +89,17 @@ if [ -n "$admin" ]; then
 	# checked after root has copied it.
 	as_root "set -eu
 umask 022
-install -d -o root -g $group -m 755 '$dir' /etc/sudoers.d
+[ -d '$dir' ] || install -d -o root -g $group -m 755 '$dir'
+[ -d /etc/sudoers.d ] || install -d -o root -g $group -m 750 /etc/sudoers.d
+# Whoever can write to these folders could replace the scanner.
+d='$dir'
+while [ \"\$d\" != / ]; do
+	if [ -n \"\$(find \"\$d\" -prune \\( ! -user root -o -perm -0020 -o -perm -0002 \\) -print)\" ]; then
+		echo \"\$d can be changed by others than root, so the scanner would not be safe there.\" >&2
+		exit 1
+	fi
+	d=\$(dirname \"\$d\")
+done
 install -o root -g $group -m 755 '$tmp/diskwise-scan' '$helper.new'
 got=\$(if command -v sha256sum >/dev/null; then sha256sum '$helper.new'; else shasum -a 256 '$helper.new'; fi | cut -d' ' -f1)
 if [ \"\$got\" != '$(sha "$tmp/diskwise-scan")' ]; then rm -f '$helper.new'; echo 'The scanner changed during the install.' >&2; exit 1; fi

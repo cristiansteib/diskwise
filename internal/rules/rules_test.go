@@ -2,6 +2,8 @@ package rules
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -119,6 +121,64 @@ func TestDetectAndClean(t *testing.T) {
 	}
 }
 
+// These look like caches and are not.
+func TestLookAlikes(t *testing.T) {
+	h, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 256 { // the layout of a restic backup, and of Go's cache
+		touch(t, fmt.Sprintf("%s/code/backup/data/%02x/x", h, i), "x")
+	}
+	big(t, h+"/code/backup/data/00/pack")
+	touch(t, h+"/code/project/pyvenv.cfg", "") // python -m venv .
+	touch(t, h+"/code/project/main.py", "")
+	big(t, h+"/code/project/lib/data")
+	big(t, h+"/.cache/JetBrains/Idea/LocalHistory/data")
+	big(t, h+"/.cache/rclone/vfs/data")
+	big(t, h+"/.cache/huggingface/other/data")
+	big(t, h+"/.cache/odd/repo/.git/data")
+	big(t, h+"/mine/my-model/data")
+	t.Setenv("HF_HUB_CACHE", filepath.Join(h, "mine"))
+	big(t, h+"/.cache/JetBrains/Idea/caches/data")
+
+	res, err := scan.Scan(context.Background(), h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Level{}
+	for _, f := range Detect(context.Background(), res.Root, clean.User{Home: h, UID: os.Getuid(), GID: os.Getgid()}) {
+		got[filepath.ToSlash(strings.TrimPrefix(f.Path, h))] = f.Level()
+	}
+	want := map[string]Level{"/mine": OldFiles, "/.cache/odd": OldFiles, "/.cache/JetBrains/Idea/caches": Builds}
+	if !maps.Equal(got, want) {
+		t.Errorf("have %v, want %v", got, want)
+	}
+}
+
+func TestChangedAfterScan(t *testing.T) {
+	h, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	touch(t, h+"/app/package.json", "")
+	big(t, h+"/app/node_modules/data")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(h+"/app/node_modules/data", old, old); err != nil {
+		t.Fatal(err)
+	}
+	res, err := scan.Scan(context.Background(), h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := clean.User{Home: h, UID: os.Getuid(), GID: os.Getgid()}
+	fs := Detect(context.Background(), res.Root, u)
+	touch(t, h+"/app/node_modules/new", "x")
+	if len(fs) != 1 || fs[0].Clean(u) == nil {
+		t.Errorf("must refuse a folder that changed: %+v", fs)
+	}
+}
+
 func TestOpenFilesAreKept(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows refuses by itself")
@@ -198,7 +258,7 @@ func TestExplain(t *testing.T) {
 
 // Every rule must have a full hint: that is what the tool is for.
 func TestCatalogIsComplete(t *testing.T) {
-	all := []Info{names[".git"], derivedData, goBuildCache, gradleCaches, taggedCache, pythonEnv}
+	all := []Info{names[".git"], derivedData, taggedCache, pythonEnv}
 	for _, r := range append(append([]Rule{}, catalog...), places...) {
 		all = append(all, r.Info)
 		if len(r.Paths) == 0 {

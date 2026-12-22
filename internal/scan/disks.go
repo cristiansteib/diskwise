@@ -1,20 +1,19 @@
 package scan
 
 import (
-	"context"
 	"errors"
 	"sort"
 	"strings"
 	"sync"
 )
 
-// Disks scans several places at once and joins them into one tree. progs has
-// one entry for each root.
-func Disks(ctx context.Context, roots []string, progs []*Progress) (*Result, error) {
-	results, errs := make([]*Result, len(roots)), make([]error, len(roots))
+// Disks scans several places at once and joins them. one scans the place with
+// the given index.
+func Disks(n int, one func(i int) (*Result, error)) (*Result, error) {
+	results, errs := make([]*Result, n), make([]error, n)
 	var wg sync.WaitGroup
-	for i, r := range roots {
-		wg.Go(func() { results[i], errs[i] = Best(ctx, r, progs[i]) })
+	for i := range n {
+		wg.Go(func() { results[i], errs[i] = one(i) })
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {

@@ -1,6 +1,9 @@
 package rules
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"diskwise/internal/scan"
@@ -41,6 +44,7 @@ type Rule struct {
 	Shared  bool                  // clean it even while a program has files open in it
 	Purge   bool                  // delete for good even though it is Careful (the trash)
 	Match   func(*scan.Node) bool // extra test on what is inside
+	General bool                  // covers what no other rule knows
 	Cmd     []string              // clean with this command instead of deleting
 }
 
@@ -84,7 +88,7 @@ func byStructure(n *scan.Node) (Info, bool) {
 	switch {
 	case isDerivedData(n):
 		return derivedData, true
-	case n.Child("00") != nil && n.Child("7f") != nil && n.Child("ff") != nil && len(n.Children) >= 256 && n.Child("objects") == nil && n.Child("pack") == nil:
+	case n.Child("00") != nil && n.Child("ff") != nil && isGoCache(n):
 		return goBuildCache, true
 	case n.Child("modules-2") != nil && n.Child("jars-9") != nil:
 		return gradleCaches, true
@@ -92,12 +96,51 @@ func byStructure(n *scan.Node) (Info, bool) {
 	return Info{}, false
 }
 
+// isGoCache looks for the README that Go writes. The folder names alone are
+// not enough: backup tools use the same ones.
+func isGoCache(n *scan.Node) bool {
+	b, err := os.ReadFile(filepath.Join(n.Path(), "README"))
+	return err == nil && strings.Contains(string(b), "Go build system")
+}
+
+// movedCache checks that a folder named by a variable is only that cache.
+// People also point these variables at folders with files of their own.
+func movedCache(env string, n *scan.Node) bool {
+	only := func(prefixes ...string) bool {
+		for _, c := range n.Children {
+			ok := false
+			for _, p := range prefixes {
+				ok = ok || strings.HasPrefix(c.Name, p)
+			}
+			if !ok {
+				return false
+			}
+		}
+		return len(n.Children) > 0
+	}
+	switch env {
+	case "GOCACHE":
+		return isGoCache(n)
+	case "GOMODCACHE":
+		return n.Child("cache") != nil && n.Child("cache").Child("download") != nil
+	case "UV_CACHE_DIR":
+		return n.Marks&scan.MarkCacheTag != 0
+	case "PIP_CACHE_DIR":
+		return only("http", "wheels", "selfcheck")
+	case "HF_HUB_CACHE":
+		return only("models--", "datasets--", "spaces--", "blobs", ".locks")
+	case "HOMEBREW_CACHE":
+		return n.Child("downloads") != nil
+	}
+	return false
+}
+
 // catalog is ordered: the first rule to claim a path wins.
 var catalog = []Rule{
 	{Info: Info{"Trash", "Files you already deleted.", "They are gone for good.", "Only from a backup.", Careful, Gone},
 		Paths: []string{"~/.Trash", "~/.local/share/Trash"}, Purge: true, Shared: true},
 	{Info: Info{"Recycle bin", "Files you already deleted.", "They are gone for good.", "Only from a backup.", Careful, Gone},
-		Paths: []string{"{sys}/$Recycle.Bin"}, Purge: true, Cmd: []string{"powershell", "-NoProfile", "-Command", "Clear-RecycleBin -Force -ErrorAction Stop"}},
+		Paths: []string{"{sys}/$Recycle.Bin"}, Purge: true, Cmd: []string{"powershell", "-NoProfile", "-Command", "Clear-RecycleBin -DriveLetter {drive} -Force -ErrorAction Stop"}},
 
 	// JavaScript
 	{Info: Info{"npm download cache", "Packages npm has downloaded.", "The next npm install downloads again.", auto, Safe, Download},
@@ -115,14 +158,14 @@ var catalog = []Rule{
 	{Info: Info{"node-gyp headers", "Node headers for compiling native modules.", "Downloaded again at the next native build.", auto, Safe, Download},
 		Paths: []string{"~/AppData/Local/node-gyp/Cache", "~/Library/Caches/node-gyp", "~/.cache/node-gyp"}},
 	{Info: Info{"Playwright browsers", "Browsers that Playwright downloads for tests.", "Browser tests fail until you install them again.", "npx playwright install", Rebuild, Download},
-		Paths: []string{"~/AppData/Local/ms-playwright", "~/Library/Caches/ms-playwright", "~/.cache/ms-playwright"}},
+		Paths: playwright(), Whole: true},
 	{Info: Info{"Browser automation profiles", "Browser profiles used by automation tools (Playwright MCP, DevTools MCP).", "Logins and cookies inside those automated browsers are lost. Your normal browser is not affected.", "Log in again in the automated browser.", Careful, Gone},
-		Paths: []string{"~/Library/Caches/ms-playwright-mcp", "~/.cache/chrome-devtools-mcp", "~/.cache/puppeteer"}, Whole: true},
+		Paths: []string{"~/Library/Caches/ms-playwright-mcp", "~/.cache/ms-playwright-mcp", "~/AppData/Local/ms-playwright-mcp", "~/Library/Caches/ms-playwright/mcp-*", "~/.cache/ms-playwright/mcp-*", "~/AppData/Local/ms-playwright/mcp-*", "~/.cache/chrome-devtools-mcp", "~/.cache/puppeteer"}, Whole: true},
 
 	// Go, Rust, Python, JVM, others
 	{Info: Info{"Go module cache", "Source of every Go module you have built with.", "The next build downloads modules again. Offline builds fail until then.", "go mod download", Rebuild, Download},
 		Paths: []string{"~/go/pkg/mod"}, Env: "GOMODCACHE", Cmd: []string{"go", "clean", "-modcache"}},
-	{Info: Info{"Go build cache", "Compiled Go packages and test results.", "The next Go build is slower, once.", auto, Safe, Build},
+	{Info: goBuildCache,
 		Paths: []string{"~/AppData/Local/go-build", "~/Library/Caches/go-build", "~/.cache/go-build"}, Env: "GOCACHE"},
 	{Info: Info{"golangci-lint cache", "Saved lint results.", "The next lint run is slower, once.", auto, Safe, Build},
 		Paths: []string{"~/AppData/Local/golangci-lint", "~/Library/Caches/golangci-lint", "~/.cache/golangci-lint"}},
@@ -134,7 +177,7 @@ var catalog = []Rule{
 		Paths: []string{"~/AppData/Local/pip/Cache", "~/Library/Caches/pip", "~/.cache/pip"}, Env: "PIP_CACHE_DIR"},
 	{Info: Info{"uv cache", "Python packages and builds used by uv.", "The next uv sync downloads again. Existing environments keep working unless they use symlink mode.", auto, Safe, Download},
 		Paths: []string{"~/AppData/Local/uv/cache", "~/.cache/uv"}, Env: "UV_CACHE_DIR"},
-	{Info: Info{"Gradle caches", "Dependencies and build outputs shared by Gradle projects.", "The next Android or JVM build is slow, once.", auto, Rebuild, Both},
+	{Info: gradleCaches,
 		Paths: []string{"~/.gradle/caches", "~/.gradle/wrapper/dists", "~/.gradle/daemon"}},
 	{Info: Info{"Maven repository", "Downloaded Java libraries, plus anything you installed locally with mvn install.", "Libraries download again. Locally installed artifacts must be built again.", "mvn install", Careful, Both},
 		Paths: []string{"~/.m2/repository"}},
@@ -212,7 +255,7 @@ var catalog = []Rule{
 	{Info: Info{"Browser and app web cache", "Web pages, compiled scripts and graphics that a browser or an Electron app (VS Code, Slack, Discord, Claude) keeps to be faster.", "The next start is a little slower. Logins, settings and history stay.", "Quit the app first. " + auto, Safe, Refill},
 		Paths: webCaches(), Match: isWebCache},
 	{Info: Info{"App update leftovers", "Installers that apps downloaded to update themselves.", "Nothing, if the app is up to date. Otherwise it downloads the update again.", auto, Safe, Refill},
-		Paths: []string{"~/Library/Caches/*.ShipIt", "~/Library/Caches/*/org.sparkle-project.Sparkle", "~/Library/Application Support/Google/GoogleUpdater/crx_cache", "~/Library/Application Support/Caches/*-updater", "~/AppData/Local/*-updater", "~/.cache/*-updater", "~/actions-runner*/_work/_update"}},
+		Paths: []string{"~/Library/Caches/*.ShipIt", "~/Library/Caches/*/org.sparkle-project.Sparkle", "~/Library/Application Support/Google/GoogleUpdater/crx_cache", "~/Library/Application Support/Caches/*-updater", "~/AppData/Local/*-updater", "~/.cache/*-updater"}},
 	{Info: Info{"Editor extension installers", "Copies of extension packages that VS Code has already installed.", "Nothing. Going back to an older extension version downloads it again.", auto, Safe, Refill},
 		Paths: []string{"{appdata}/Code/CachedExtensionVSIXs", "{appdata}/Cursor/CachedExtensionVSIXs"}},
 	{Info: Info{"Streaming cache", "Music and video that an app kept to avoid streaming it twice.", "It streams again. Offline downloads may have to be made again.", "Quit the app first. " + auto, Safe, Download},
@@ -220,7 +263,8 @@ var catalog = []Rule{
 	{Info: Info{"Compiler cache", "Compiled objects shared between builds (ccache, sccache, Bazel, Zig).", "The next build is slower, once.", auto, Safe, Build},
 		Paths: []string{"~/.ccache", "~/.cache/ccache", "~/.cache/sccache", "~/.cache/bazel", "~/Library/Caches/bazel", "~/.cache/zig", "~/Library/Caches/ccache", "~/Library/Caches/Mozilla.sccache", "~/Library/Caches/zig", "~/AppData/Local/ccache", "~/AppData/Local/Mozilla/sccache", "~/AppData/Local/zig"}},
 	{Info: Info{"Linter and editor index", "Results that linters, type checkers and IDEs saved to be faster.", "The next check or indexing is slower, once.", auto, Safe, Build},
-		Paths: []string{"~/.cache/ruff", "~/.cache/mypy", "~/.cache/eslint", "~/.cache/prettier", "~/Library/Caches/JetBrains", "~/.cache/JetBrains", "~/AppData/Local/JetBrains/*/caches", "~/AppData/Local/JetBrains/*/index", "~/Library/Caches/Google/AndroidStudio*", "~/.cache/Google/AndroidStudio*", "~/AppData/Local/Google/AndroidStudio*", "~/Library/Caches/typescript", "~/.cache/typescript"}},
+		Paths: []string{"~/.cache/ruff", "~/.cache/mypy", "~/.cache/eslint", "~/.cache/prettier", "~/Library/Caches/typescript", "~/.cache/typescript"}},
+	{Info: ideIndex, Paths: ideCaches()},
 	{Info: Info{"Downloaded packages", "Packages that a developer tool downloaded and keeps for later installs.", "The next install downloads again. Installed programs keep working.", auto, Safe, Download},
 		Paths: toolCaches()},
 	{Info: Info{"NuGet packages", ".NET packages shared by all projects.", "The next dotnet restore downloads again.", "dotnet restore", Rebuild, Download},
@@ -242,9 +286,9 @@ var catalog = []Rule{
 	{Info: Info{"Internet cache", "Web content cached by Windows for its apps.", "It loads again.", auto, Safe, Refill},
 		Paths: []string{"~/AppData/Local/Microsoft/Windows/INetCache", "~/AppData/Local/Mozilla/Firefox/Profiles/*/cache2"}},
 	{Info: Info{"Sandboxed app cache", "Cache of an app that runs in a sandbox.", "The app loads or computes it again.", "Quit the app first. " + auto, Safe, Refill},
-		Paths: []string{"~/Library/Containers/*/Data/Library/Caches", "~/.var/app/*/cache", "~/snap/*/common/.cache"}},
+		Paths: []string{"~/Library/Containers/*/Data/Library/Caches", "~/.var/app/*/cache", "~/snap/*/common/.cache"}, General: true},
 	{Info: Info{"App cache", "Files an app keeps to be faster.", "The app downloads or computes them again. Offline media may need a new download.", "Quit the app first. " + auto, Safe, Refill},
-		Paths: []string{"~/Library/Caches/*", "~/.cache/*"}},
+		Paths: []string{"~/Library/Caches/*", "~/.cache/*"}, General: true},
 	{Info: Info{"App logs", "Log files written by apps.", "You lose the history for debugging problems.", auto, Safe, Gone},
 		Paths: []string{"~/Library/Logs", "~/AppData/Local/CrashDumps", "~/AppData/Local/Microsoft/Windows/WER", "~/.local/state/log"}, Shared: true},
 
@@ -273,6 +317,17 @@ var catalog = []Rule{
 		Paths: []string{"/cores", "/var/lib/systemd/coredump"}},
 }
 
+var ideIndex = Info{"IDE index", "Indexes and caches of a JetBrains IDE or Android Studio. Local History is not part of it.", "Opening a project takes longer, once.", "Quit the IDE first. " + auto, Safe, Build}
+
+func ideCaches() (out []string) {
+	for _, base := range []string{"~/Library/Caches/", "~/.cache/", "~/AppData/Local/"} {
+		for _, ide := range []string{"JetBrains/*/", "Google/AndroidStudio*/"} {
+			out = append(out, base+ide+"caches", base+ide+"index")
+		}
+	}
+	return out
+}
+
 // chromiumCaches are the folder names that Chromium, and so every Electron
 // app, uses for data it can make again.
 var chromiumCaches = []string{"Cache", "Code Cache", "CachedData", "GPUCache", "GPUPersistentCache", "DawnCache", "DawnGraphiteCache",
@@ -287,21 +342,30 @@ func webCaches() (out []string) {
 			out = append(out, base+name)
 		}
 	}
-	return out
+	return append(out, "~/Library/Caches/Google/Chrome")
 }
 
 // isWebCache checks the only name that others use too.
 func isWebCache(n *scan.Node) bool { return n.Name != "Cache" || n.Child("Cache_Data") != nil }
 
+func playwright() (out []string) {
+	for _, base := range []string{"~/Library/Caches/", "~/.cache/", "~/AppData/Local/"} {
+		for _, browser := range []string{"chromium", "firefox", "webkit", "ffmpeg"} {
+			out = append(out, base+"ms-playwright/"+browser+"*")
+		}
+	}
+	return out
+}
+
 func toolCaches() (out []string) {
-	for _, name := range []string{"colima", "aube", "deno", "electron", "Coursier", "coursier", "composer", "Cypress", "node", "pypoetry", "poetry",
-		"pdm", "helm", "terraform", "trivy", "flutter", "swift-package-manager", "gopls", "vcpkg", "node/corepack", "lima", "buf", "hatch", "goreleaser", "gem", "bazelisk"} {
+	for _, name := range []string{"colima", "aube", "deno", "electron", "Coursier", "coursier", "composer", "Cypress", "node", "pypoetry/artifacts", "pypoetry/cache", "torch", "whisper", "pre-commit",
+		"pdm", "helm", "terraform", "trivy", "flutter", "swift-package-manager", "gopls", "vcpkg", "lima", "buf", "hatch", "goreleaser", "gem", "bazelisk"} {
 		out = append(out, "~/Library/Caches/"+name, "~/.cache/"+name, "~/AppData/Local/"+name+"/Cache")
 	}
 	return append(out, "~/.terraform.d/plugin-cache", "~/.ivy2/cache", "~/.sbt/boot", "~/.konan", "~/.hex/packages", "~/.gem/ruby/*/cache",
-		"~/.bundle/cache", "~/.pyenv/cache", "~/.rbenv/cache", "~/.sdkman/archives", "~/.composer/cache", "~/.expo", "~/.android/cache",
+		"~/.bundle/cache", "~/.pyenv/cache", "~/.rbenv/cache", "~/.sdkman/archives", "~/.composer/cache", "~/.expo/*-cache", "~/.expo/expo-go", "~/.android/cache",
 		"~/.docker/buildx/cache", "~/AppData/Local/NuGet/v3-cache", "~/AppData/Local/Composer", "~/AppData/Local/vcpkg/archives",
-		"~/scoop/cache", "~/AppData/Local/Temp/chocolatey", "~/Library/Arduino15/staging", "~/.arduino15/staging")
+		"~/scoop/cache", "~/Library/Arduino15/staging", "~/.arduino15/staging")
 }
 
 // places explains things that are not offered for cleaning.
@@ -337,6 +401,11 @@ var places = []Rule{
 	{Info: Info{"Page file", "Memory that Windows moved to disk.", "It is in use now.", "Windows manages its size.", Keep, Refill}, Paths: []string{"{sys}/pagefile.sys", "{sys}/swapfile.sys"}},
 	{Info: Info{"App data", "Settings, databases and logins of your apps.", "The app starts as new. Data that is not synced is lost.", "Only from a backup.", Careful, Gone}, Paths: []string{"~/AppData/Local", "~/AppData/Roaming", "~/AppData/LocalLow"}},
 	{Info: Info{"OneDrive", "Local copies of your OneDrive files.", "Deleting here also deletes in the cloud and on your other devices.", "Right-click, then Free up space.", Keep, Gone}, Paths: []string{"~/OneDrive"}},
+	{Info: Info{"IDE data", "Caches of an IDE, together with its Local History: earlier versions of files you edited.", "Edits that you did not commit may be lost.", "Not possible. diskwise offers the parts that are only cache.", Careful, Gone}, Paths: []string{"~/Library/Caches/JetBrains", "~/.cache/JetBrains", "~/Library/Caches/Google", "~/.cache/Google"}},
+	{Info: Info{"Hugging Face data", "Downloaded models, and your login.", "You log in again and download again.", "huggingface-cli login", Careful, Download}, Paths: []string{"~/.cache/huggingface"}},
+	{Info: Info{"rclone cache", "Cache of rclone. Files that wait for their upload are here too.", "Changes that were not uploaded yet are lost.", "Not possible.", Careful, Gone}, Paths: []string{"~/.cache/rclone", "~/Library/Caches/rclone"}},
+	{Info: Info{"Playwright data", "Browsers for tests, and profiles of automated browsers.", "Tests need the browsers again, and automated browsers their logins.", "npx playwright install", Careful, Download}, Paths: []string{"~/.cache/ms-playwright", "~/Library/Caches/ms-playwright"}},
+	{Info: Info{"Poetry data", "Package cache, and the Python environments of Poetry projects.", "Those projects do not run until you install again.", "poetry install", Careful, Download}, Paths: []string{"~/.cache/pypoetry", "~/Library/Caches/pypoetry"}},
 	{Info: Info{"Database backup or dump", "A copy of a database.", "You lose that copy.", "Only from another backup.", Careful, Gone}, Paths: []string{"~/*.sql", "~/*.dump"}},
 }
 
@@ -360,56 +429,57 @@ func built(name, title, what, back string, markers ...string) artifact {
 	return artifact{Info: Info{title, what, "The next build or check is slower, once.", back, Rebuild, Build}, name: name, markers: markers}
 }
 
+// builtAny is built for several folder names that mean the same.
+func builtAny(names []string, title, what, back string, markers ...string) (out []artifact) {
+	for _, n := range names {
+		out = append(out, built(n, title, what, back, markers...))
+	}
+	return out
+}
+
 func common(a artifact) artifact { a.generic = true; return a }
 
-var artifacts = []artifact{
-	built(".angular", "Angular cache", "Build cache of the Angular command line.", "ng build", "angular.json", "package.json"),
-	built(".nuxt", "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
-	built(".svelte-kit", "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
-	built(".output", "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
-	built(".astro", "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
-	built(".docusaurus", "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
-	built(".parcel-cache", "Bundler cache", "Saved results of a JavaScript bundler.", auto, "package.json"),
-	built(".vite", "Bundler cache", "Saved results of a JavaScript bundler.", auto, "package.json"),
-	built(".metro", "Bundler cache", "Saved results of a JavaScript bundler.", auto, "package.json"),
-	built(".expo", "Bundler cache", "Saved results of a JavaScript bundler.", auto, "package.json"),
-	built(".mypy_cache", "Python tool cache", "Saved results of Python checkers and tests.", auto),
-	built(".pytest_cache", "Python tool cache", "Saved results of Python checkers and tests.", auto),
-	built(".ruff_cache", "Python tool cache", "Saved results of Python checkers and tests.", auto),
-	built("__pycache__", "Python tool cache", "Compiled Python files.", auto),
-	built(".stack-work", "Haskell build output", "Compiled Haskell code.", "stack build", "stack.yaml", "package.yaml", "*.cabal"),
-	built("dist-newstyle", "Haskell build output", "Compiled Haskell code.", "cabal build", "cabal.project", "*.cabal"),
-	built("_build", "Elixir build output", "Compiled Elixir code.", "mix compile", "mix.exs"),
-	built("zig-cache", "Zig build output", "Compiled Zig code.", "zig build", "build.zig"),
-	built(".zig-cache", "Zig build output", "Compiled Zig code.", "zig build", "build.zig"),
-	built("zig-out", "Zig build output", "Compiled Zig code.", "zig build", "build.zig"),
-	built(".godot", "Godot cache", "Imported assets of a Godot project.", "Open the project in Godot.", "project.godot"),
-	built("cmake-build-*", "CMake build output", "Compiled C and C++ code.", "Build the project again.", "CMakeLists.txt"),
-	built("cdk.out", "Build output", "Files made by this project's build.", "cdk synth", "cdk.json"),
-	built("DerivedDataCache", "Unreal build output", "Converted assets of an Unreal project.", "Open the project in Unreal.", "*.uproject"),
-	built("Intermediate", "Unreal build output", "Build files of an Unreal project.", "Build the project again.", "*.uproject"),
-	common(built("obj", ".NET build output", "Compiled .NET code.", "dotnet build", "*.csproj", "*.fsproj", "*.vbproj")),
-	common(built("bin", ".NET build output", "Compiled .NET code.", "dotnet build", "*.csproj", "*.fsproj", "*.vbproj")),
-	common(built("coverage", "Test reports", "Coverage reports of a test run.", "Run the tests again.", "package.json", "go.mod", "pyproject.toml")),
-	common(built("out", "Build output", "Files made by this project's build.", "Run the project's build.", "package.json", "build.gradle*", "CMakeLists.txt")),
-	{Info: Info{"Unity library", "Imported assets and compiled code of a Unity project.", "Opening the project takes long, once.", "Open the project in Unity.", Rebuild, Build}, name: "Library", markers: []string{"Assets", "ProjectSettings"}, all: true},
-	{Info: Info{"PHP dependencies", "Packages this project needs (vendor).", "The project does not run until you install again.", "composer install", Rebuild, Download}, name: "vendor", markers: []string{"composer.json"}, generic: true},
-	{Info: Info{"Elixir dependencies", "Packages this project needs (deps).", "The project does not build until you fetch them again.", "mix deps.get", Rebuild, Download}, name: "deps", markers: []string{"mix.exs"}, generic: true},
-	{Info: Info{"Test environments", "Python environments made by tox or nox.", "The next run creates them again.", "tox, or nox", Rebuild, Download}, name: ".tox"},
-	{Info: Info{"Test environments", "Python environments made by tox or nox.", "The next run creates them again.", "tox, or nox", Rebuild, Download}, name: ".nox"},
-	{Info: Info{"Pixi environment", "Packages of a Pixi project.", "The project does not run until you install again.", "pixi install", Rebuild, Download}, name: ".pixi", markers: []string{"pixi.toml", "pyproject.toml"}},
-	{Info: Info{"Node dependencies", "Packages this project needs (node_modules).", "The project does not run until you install again.", "npm install, pnpm install or yarn", Rebuild, Download}, name: "node_modules", markers: []string{"package.json"}},
-	{Info: Info{"Rust build output", "Compiled Rust code (target).", "The next cargo build starts from zero.", "cargo build", Rebuild, Build}, name: "target", markers: []string{"Cargo.toml"}},
-	{Info: Info{"Maven build output", "Compiled Java code (target).", "The next build starts from zero.", "mvn package", Rebuild, Build}, name: "target", markers: []string{"pom.xml"}},
-	{Info: pythonEnv, venv: true},
-	{Info: Info{"Next.js build", "Build output and cache of Next.js.", "The next build is slower, once.", "next build", Safe, Build}, name: ".next", markers: []string{"package.json"}},
-	{Info: Info{"Turborepo cache", "Saved task results.", "The next build is slower, once.", auto, Safe, Build}, name: ".turbo", markers: []string{"package.json"}},
-	{Info: Info{"Gradle project cache", "Gradle's cache for this project.", "The next build is slower, once.", auto, Safe, Build}, name: ".gradle", markers: []string{"build.gradle*", "settings.gradle*", "gradlew"}},
-	{Info: Info{"CocoaPods dependencies", "iOS libraries of this project.", "Xcode cannot build it until you install again.", "pod install", Rebuild, Download}, name: "Pods", markers: []string{"Podfile"}},
-	{Info: Info{"Dart tool cache", "Generated files of a Dart or Flutter project.", "Run flutter pub get before the next build.", "flutter pub get", Rebuild, Build}, name: ".dart_tool", markers: []string{"pubspec.yaml"}},
-	{Info: Info{"Terraform providers", "Downloaded provider plugins and modules.", "Run terraform init again.", "terraform init", Rebuild, Download}, name: ".terraform", markers: []string{"*.tf"}},
-	{Info: Info{"Xcode build output", "Build output and indexes of a project.", "The next build is slower, once.", auto, Safe, Build}, name: "DerivedData"},
-	{Info: Info{"Swift build output", "Compiled Swift package code.", "The next build starts from zero.", "swift build", Rebuild, Both}, name: ".build", markers: []string{"Package.swift"}},
-	{Info: Info{"Build output", "Files made by this project's build.", "The next build creates them again. Signed or release files kept only here are lost.", "Run the project's build.", Rebuild, Build}, name: "build", markers: []string{"build.gradle*", "pubspec.yaml", "package.json", "*.xcodeproj", "CMakeLists.txt", "pyproject.toml"}, generic: true},
-	{Info: Info{"Build output", "Files made by this project's build.", "The next build creates them again. Signed or release files kept only here are lost.", "Run the project's build.", Rebuild, Build}, name: "dist", markers: []string{"package.json", ".goreleaser.y*ml", "pyproject.toml"}, generic: true},
-}
+var testEnvs = Info{"Test environments", "Python environments made by tox or nox.", "The next run creates them again.", "tox, or nox", Rebuild, Download}
+
+var artifacts = slices.Concat(
+	builtAny([]string{".angular"}, "Angular cache", "Build cache of the Angular command line.", "ng build", "angular.json", "package.json"),
+	builtAny([]string{".nuxt", ".svelte-kit", ".output", ".astro", ".docusaurus"}, "Web framework build", "Build output of a web framework.", "Run the project's build.", "package.json"),
+	builtAny([]string{".parcel-cache", ".vite", ".metro", ".expo"}, "Bundler cache", "Saved results of a JavaScript bundler.", auto, "package.json"),
+	builtAny([]string{".mypy_cache", ".pytest_cache", ".ruff_cache"}, "Python tool cache", "Saved results of Python checkers and tests.", auto),
+	builtAny([]string{"__pycache__"}, "Python tool cache", "Compiled Python files.", auto),
+	builtAny([]string{".stack-work"}, "Haskell build output", "Compiled Haskell code.", "stack build", "stack.yaml", "package.yaml", "*.cabal"),
+	builtAny([]string{"dist-newstyle"}, "Haskell build output", "Compiled Haskell code.", "cabal build", "cabal.project", "*.cabal"),
+	builtAny([]string{"_build"}, "Elixir build output", "Compiled Elixir code.", "mix compile", "mix.exs"),
+	builtAny([]string{"zig-cache", ".zig-cache", "zig-out"}, "Zig build output", "Compiled Zig code.", "zig build", "build.zig"),
+	builtAny([]string{".godot"}, "Godot cache", "Imported assets of a Godot project.", "Open the project in Godot.", "project.godot"),
+	builtAny([]string{"cmake-build-*"}, "CMake build output", "Compiled C and C++ code.", "Build the project again.", "CMakeLists.txt"),
+	builtAny([]string{"cdk.out"}, "Build output", "Files made by this project's build.", "cdk synth", "cdk.json"),
+	builtAny([]string{"DerivedDataCache"}, "Unreal build output", "Converted assets of an Unreal project.", "Open the project in Unreal.", "*.uproject"),
+	builtAny([]string{"Intermediate"}, "Unreal build output", "Build files of an Unreal project.", "Build the project again.", "*.uproject"),
+	[]artifact{
+		common(built("obj", ".NET build output", "Compiled .NET code.", "dotnet build", "*.csproj", "*.fsproj", "*.vbproj")),
+		common(built("bin", ".NET build output", "Compiled .NET code.", "dotnet build", "*.csproj", "*.fsproj", "*.vbproj")),
+		common(built("coverage", "Test reports", "Coverage reports of a test run.", "Run the tests again.", "package.json", "go.mod", "pyproject.toml")),
+		common(built("out", "Build output", "Files made by this project's build.", "Run the project's build.", "package.json", "build.gradle*", "CMakeLists.txt")),
+		{Info: Info{"Unity library", "Imported assets and compiled code of a Unity project.", "Opening the project takes long, once.", "Open the project in Unity.", Rebuild, Build}, name: "Library", markers: []string{"Assets", "ProjectSettings"}, all: true},
+		{Info: Info{"PHP dependencies", "Packages this project needs (vendor).", "The project does not run until you install again.", "composer install", Rebuild, Download}, name: "vendor", markers: []string{"composer.json"}, generic: true},
+		{Info: Info{"Elixir dependencies", "Packages this project needs (deps).", "The project does not build until you fetch them again.", "mix deps.get", Rebuild, Download}, name: "deps", markers: []string{"mix.exs"}, generic: true},
+		{Info: Info{"Pixi environment", "Packages of a Pixi project.", "The project does not run until you install again.", "pixi install", Rebuild, Download}, name: ".pixi", markers: []string{"pixi.toml", "pyproject.toml"}},
+		{Info: Info{"Node dependencies", "Packages this project needs (node_modules).", "The project does not run until you install again.", "npm install, pnpm install or yarn", Rebuild, Download}, name: "node_modules", markers: []string{"package.json"}},
+		{Info: Info{"Rust build output", "Compiled Rust code (target).", "The next cargo build starts from zero.", "cargo build", Rebuild, Build}, name: "target", markers: []string{"Cargo.toml"}},
+		{Info: Info{"Maven build output", "Compiled Java code (target).", "The next build starts from zero.", "mvn package", Rebuild, Build}, name: "target", markers: []string{"pom.xml"}},
+		{Info: pythonEnv, venv: true},
+		{Info: Info{"Next.js build", "Build output and cache of Next.js.", "The next build is slower, once.", "next build", Safe, Build}, name: ".next", markers: []string{"package.json"}},
+		{Info: Info{"Turborepo cache", "Saved task results.", "The next build is slower, once.", auto, Safe, Build}, name: ".turbo", markers: []string{"package.json"}},
+		{Info: Info{"Gradle project cache", "Gradle's cache for this project.", "The next build is slower, once.", auto, Safe, Build}, name: ".gradle", markers: []string{"build.gradle*", "settings.gradle*", "gradlew"}},
+		{Info: Info{"CocoaPods dependencies", "iOS libraries of this project.", "Xcode cannot build it until you install again.", "pod install", Rebuild, Download}, name: "Pods", markers: []string{"Podfile"}},
+		{Info: Info{"Dart tool cache", "Generated files of a Dart or Flutter project.", "Run flutter pub get before the next build.", "flutter pub get", Rebuild, Build}, name: ".dart_tool", markers: []string{"pubspec.yaml"}},
+		{Info: Info{"Terraform providers", "Downloaded provider plugins and modules.", "Run terraform init again.", "terraform init", Rebuild, Download}, name: ".terraform", markers: []string{"*.tf"}},
+		{Info: Info{"Xcode build output", "Build output and indexes of a project.", "The next build is slower, once.", auto, Safe, Build}, name: "DerivedData"},
+		{Info: Info{"Swift build output", "Compiled Swift package code.", "The next build starts from zero.", "swift build", Rebuild, Both}, name: ".build", markers: []string{"Package.swift"}},
+		{Info: Info{"Build output", "Files made by this project's build.", "The next build creates them again. Signed or release files kept only here are lost.", "Run the project's build.", Rebuild, Build}, name: "build", markers: []string{"build.gradle*", "pubspec.yaml", "package.json", "*.xcodeproj", "CMakeLists.txt", "pyproject.toml"}, generic: true},
+		{Info: Info{"Build output", "Files made by this project's build.", "The next build creates them again. Signed or release files kept only here are lost.", "Run the project's build.", Rebuild, Build}, name: "dist", markers: []string{"package.json", ".goreleaser.y*ml", "pyproject.toml"}, generic: true},
+		{Info: testEnvs, name: ".tox"},
+		{Info: testEnvs, name: ".nox"},
+	},
+)

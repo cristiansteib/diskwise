@@ -21,14 +21,24 @@ func readOpenFiles() map[string]string {
 	if procs, _ := filepath.Glob("/proc/[0-9]*/fd"); len(procs) > 0 {
 		for _, dir := range procs {
 			proc := filepath.Dir(dir)
+			if proc == "/proc/"+strconv.Itoa(self) {
+				continue
+			}
 			links := []string{proc + "/cwd", proc + "/exe"}
 			for _, name := range list(dir) {
 				links = append(links, filepath.Join(dir, name))
 			}
 			comm, _ := os.ReadFile(proc + "/comm")
 			for _, l := range links {
-				if p, err := os.Readlink(l); err == nil && strings.HasPrefix(p, "/") && !strings.HasSuffix(proc, "/self") {
+				if p, err := os.Readlink(l); err == nil && strings.HasPrefix(p, "/") {
 					out[p] = strings.TrimSpace(string(comm))
+				}
+			}
+			// Loaded libraries are mapped, not open.
+			maps, _ := os.ReadFile(proc + "/maps")
+			for l := range strings.Lines(string(maps)) {
+				if i := strings.IndexByte(l, '/'); i > 0 {
+					out[strings.TrimSpace(l[i:])] = strings.TrimSpace(string(comm))
 				}
 			}
 		}

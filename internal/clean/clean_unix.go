@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"diskwise/internal/scan"
 )
 
 // CurrentUser finds the real user behind sudo, so that "~" is their home.
@@ -54,18 +56,15 @@ func systemKeep() []string {
 		"/var/log", "/var/cache", "/var/lib", "/var/tmp", "/tmp", "/home", "/root", "/Volumes", "/mnt", "/media", "/srv"}
 }
 
-func isMount(path, parent string) bool {
-	if filepath.Dir(path) == "/Volumes" {
-		return true
+// mountIn returns a mount point at or below path, or "". Deleting there would
+// delete files of another disk.
+func mountIn(path string) string {
+	for _, m := range mountPoints() {
+		if scan.Within(m, path) {
+			return m
+		}
 	}
-	a, err1 := os.Lstat(path)
-	b, err2 := os.Lstat(parent)
-	if err1 != nil || err2 != nil {
-		return true
-	}
-	sa, ok1 := a.Sys().(*syscall.Stat_t)
-	sb, ok2 := b.Sys().(*syscall.Stat_t)
-	return !ok1 || !ok2 || sa.Dev != sb.Dev
+	return ""
 }
 
 func (u User) trash(path string) error {

@@ -118,7 +118,16 @@ func (n *Node) Find(path string) *Node {
 // corrects every ancestor's totals.
 func (n *Node) Replace(fresh *Node) {
 	p := n.Parent
-	if p == nil {
+	if p == nil { // the scanned folder itself stays, with new content
+		name := n.Name
+		*n = Node{Dir: true}
+		if fresh != nil {
+			*n = *fresh
+		}
+		n.Name = name
+		for _, c := range n.Children {
+			c.Parent = n
+		}
 		return
 	}
 	var size, files int64

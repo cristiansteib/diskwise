@@ -10,9 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"diskwise/internal/clean"
@@ -205,16 +205,7 @@ func (a *app) scan(root string) (*scan.Result, error) {
 
 // scanAll scans several disks at once and joins them.
 func (a *app) scanAll(roots []string) (*scan.Result, error) {
-	parts, errs := make([]*scan.Result, len(roots)), make([]error, len(roots))
-	var wg sync.WaitGroup
-	for i, r := range roots {
-		wg.Go(func() { parts[i], errs[i] = a.scan(r) })
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return scan.Join(parts), nil
+	return scan.Disks(len(roots), func(i int) (*scan.Result, error) { return a.scan(roots[i]) })
 }
 
 func (a *app) save(root string, res *scan.Result) error {
@@ -488,6 +479,8 @@ func (a *app) clean() error {
 			fs = append(fs, f)
 		}
 	}
+	// Empty the trash first, or it would take what this run moves there.
+	sort.SliceStable(fs, func(i, j int) bool { return fs[i].Purge && !fs[j].Purge })
 	type result struct {
 		findingJSON
 		Done  bool   `json:"done"`
@@ -530,8 +523,10 @@ func (a *app) clean() error {
 	if !a.json {
 		var sum int64
 		for _, r := range results {
-			if sum += r.Bytes; a.yes {
-				sum += r.Freed - r.Bytes
+			if a.yes {
+				sum += r.Freed
+			} else {
+				sum += r.Bytes
 			}
 		}
 		fmt.Fprintf(a.out, "%9s  in %d items\n", ui.Human(sum), len(results))

@@ -236,6 +236,9 @@ func (m *model) viewOverview(h int) []string {
 	}
 	legend(t.dim, "░", name, m.unseen())
 	legend(t.track, "·", "Free", v.Free)
+	if m.freed+m.trashed > 0 {
+		left = append(left, "", " "+fg(t.dim, "Kinds show the scan before cleaning. Press r to update."))
+	}
 	if m.res.Unreadable > 0 {
 		left = append(left, "")
 		msg := fmt.Sprintf("%s folders could not be read. %s", count(m.res.Unreadable), howAdmin())

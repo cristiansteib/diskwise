@@ -56,6 +56,7 @@ type job struct {
 	title string
 	size  int64
 	trash bool
+	purge bool // empties the trash
 	cmd   []string
 	again rules.Again
 	paths []string // measured again afterwards
@@ -188,7 +189,7 @@ func (m *model) startScan() tea.Cmd {
 	id, roots, u := m.scanID, m.roots, m.user
 	return tea.Batch(tick(id), func() tea.Msg {
 		msg := scannedMsg{id: id}
-		if msg.res, msg.err = scan.Disks(ctx, roots, progs); msg.err != nil {
+		if msg.res, msg.err = scan.Disks(len(roots), func(i int) (*scan.Result, error) { return scan.Best(ctx, roots[i], progs[i]) }); msg.err != nil {
 			return msg
 		}
 		progs[0].Current.Store("Looking for things to clean up")
@@ -669,12 +670,14 @@ func (m *model) askClean() {
 		if !m.marked[f] {
 			continue
 		}
-		j := job{title: f.Title, size: f.Size(), trash: f.Trashes(), cmd: f.Cmd, again: f.Again, run: f.Clean}
+		j := job{title: f.Title, size: f.Size(), trash: f.Trashes(), purge: f.Purge, cmd: f.Cmd, again: f.Again, run: f.Clean}
 		for _, n := range f.Nodes {
 			j.paths = append(j.paths, n.Path())
 		}
 		m.pending = append(m.pending, j)
 	}
+	// Empty the trash first, or it would take what this run moves there.
+	sort.SliceStable(m.pending, func(i, j int) bool { return m.pending[i].purge && !m.pending[j].purge })
 	if len(m.pending) == 0 {
 		m.say("Mark something with space first, or press → to choose a level.")
 		return
@@ -723,7 +726,7 @@ func (m *model) cleaned(msg cleanedMsg) tea.Cmd {
 		}
 		m.dropBig(n)
 		for a := m.dir; a != nil; a = a.Parent {
-			if a == n {
+			if a == n && n.Parent != nil {
 				m.dir = n.Parent
 			}
 		}

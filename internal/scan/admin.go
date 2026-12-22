@@ -25,7 +25,7 @@ func Best(ctx context.Context, root string, prog *Progress) (*Result, error) {
 	if err2 != nil {
 		return nil, err2
 	}
-	res.Warning = fmt.Sprintf("Scanned without admin rights: %v. Run: install.sh --admin", err)
+	res.Warning = fmt.Sprintf("Scanned without admin rights: %v. Install the admin scanner again (see README).", err)
 	return res, nil
 }
 

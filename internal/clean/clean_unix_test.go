@@ -44,3 +44,12 @@ func TestMoveIntoKeepsBoth(t *testing.T) {
 		t.Errorf("want 2 files in the trash, have %d", len(e))
 	}
 }
+
+func TestMounts(t *testing.T) {
+	if len(mountPoints()) == 0 || mountIn("/") == "" {
+		t.Error("no mounts found")
+	}
+	if m := mountIn(t.TempDir()); m != "" {
+		t.Error(m)
+	}
+}

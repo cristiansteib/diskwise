@@ -35,9 +35,13 @@ func systemSealed() []string {
 
 func systemKeep() []string { return []string{scan.SystemRoot() + "Users"} }
 
-func isMount(path, _ string) bool {
-	fi, err := os.Lstat(path)
-	return err != nil || fi.Mode()&os.ModeIrregular != 0
+// mountIn refuses links to other disks. Links below path are safe: deleting
+// removes the link, not what it points to.
+func mountIn(path string) string {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeIrregular != 0 {
+		return path
+	}
+	return ""
 }
 
 // shFileOpStruct is SHFILEOPSTRUCTW with the layout of 64-bit Windows.

@@ -134,6 +134,31 @@ func TestCleanByLevel(t *testing.T) {
 	}
 }
 
+func TestCleanTheScannedFolder(t *testing.T) {
+	h := fixture(t).user.Home
+	m := load(t, filepath.Join(h, ".cache", "one"), clean.User{Home: h, UID: os.Getuid(), GID: os.Getgid()})
+	press(m, "3", "right", "c")
+	drain(m, m.key("y"))
+	if m.failed || m.res.Root.Size >= rules.MinSize || m.freed < rules.MinSize {
+		t.Errorf("%s: size %d, freed %d", m.status, m.res.Root.Size, m.freed)
+	}
+	press(m, "2", "left", "enter")
+	_ = m.render()
+}
+
+func TestTrashIsEmptiedFirst(t *testing.T) {
+	m := fixture(t)
+	m.finds = []*rules.Finding{
+		{Info: rules.Info{Title: "big", Risk: rules.Careful}, Nodes: []*scan.Node{{Name: "/a", Size: 9}}},
+		{Info: rules.Info{Title: "trash", Risk: rules.Careful}, Purge: true, Nodes: []*scan.Node{{Name: "/b", Size: 1}}},
+	}
+	m.marked = map[*rules.Finding]bool{m.finds[0]: true, m.finds[1]: true}
+	press(m, "3", "c")
+	if len(m.pending) != 2 || !m.pending[0].purge {
+		t.Errorf("%+v", m.pending)
+	}
+}
+
 func TestGroupsAndFilter(t *testing.T) {
 	m := fixture(t)
 	press(m, "3")

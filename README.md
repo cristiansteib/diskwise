@@ -57,6 +57,9 @@ A level never picks these; mark them yourself:
 - builds, dependencies and files changed in the last 2 days
 - the trash itself
 
+Build folders with a finished release (`.dmg`, `.apk`, …) and caches with a Git
+repository inside count as level 4.
+
 Nothing is removed before you confirm. System folders, SSH and GPG keys,
 keychains and the main folders of your home are always refused.
 
@@ -76,8 +79,8 @@ Cleaning runs with your own rights on macOS and Linux.
 
 ## Limits
 
-- Sizes are space on disk. APFS clones count in full, and so do hard links on
-  Windows, so cleaning can free less than shown.
+- Sizes are space on disk. Cleaning frees less than shown when files share their
+  data with others that stay: APFS clones and hard links (pnpm, Conda).
 - Things under 10 MB are not listed.
 
 To remove diskwise: add ` -s -- --uninstall` to the install command, or on Windows delete

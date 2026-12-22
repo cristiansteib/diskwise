@@ -28,6 +28,7 @@ type Finding struct {
 	Nodes []*scan.Node // what goes away
 	Note  string       // something specific to this computer
 	Cmd   []string
+	Env   []string // for Cmd: makes it clean this place and no other
 	Whole bool
 	Purge bool
 	InUse string // the program that has files open in it
@@ -77,7 +78,7 @@ func (f *Finding) Clean(u clean.User) error {
 		return fmt.Errorf("%s must be cleaned by hand", f.Title)
 	}
 	if f.Cmd != nil {
-		return u.Run(f.Cmd)
+		return u.Run(f.Cmd, f.Env...)
 	}
 	if by := f.user(openFiles()); by != "" {
 		return fmt.Errorf("%s is using it; quit it first", by)
@@ -85,6 +86,19 @@ func (f *Finding) Clean(u clean.User) error {
 	var errs []error
 	for _, n := range f.Nodes {
 		p := n.Path()
+		if f.Whole {
+			// Caches change all the time. A project folder that changed is
+			// not what the user saw.
+			now, err := scan.Scan(context.Background(), p, nil)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if now.Root.Newest > n.Newest {
+				errs = append(errs, fmt.Errorf("%s changed after the scan; scan again first", p))
+				continue
+			}
+		}
 		switch {
 		case f.Trashes():
 			errs = append(errs, u.Trash(p))
@@ -139,7 +153,7 @@ func matchPath(pattern, p string) bool {
 // glob matches a pattern against the scanned tree, without touching the disk.
 func glob(root *scan.Node, pattern string) (out []*scan.Node) {
 	for _, top := range root.Tops() {
-		parts, ok := scan.Below(pattern, top.Name)
+		parts, ok := below(pattern, top.Name)
 		if !ok {
 			continue
 		}
@@ -158,6 +172,23 @@ func glob(root *scan.Node, pattern string) (out []*scan.Node) {
 		out = append(out, nodes...)
 	}
 	return out
+}
+
+// below returns the parts of a pattern under dir. The wildcards may also
+// stand for parts of dir itself.
+func below(pattern, dir string) ([]string, bool) {
+	sep := string(filepath.Separator)
+	split := func(p string) []string { return strings.Split(strings.TrimSuffix(p, sep), sep) }
+	parts, above := split(pattern), split(dir)
+	if len(above) > len(parts) {
+		return nil, false
+	}
+	for i, name := range above {
+		if !match(parts[i], name) {
+			return nil, false
+		}
+	}
+	return parts[len(above):], true
 }
 
 type claims map[*scan.Node]bool
@@ -224,21 +255,26 @@ func Detect(ctx context.Context, root *scan.Node, u clean.User) []*Finding {
 				if !r.Whole && !n.Dir && r.Cmd == nil {
 					continue
 				}
-				// Broad "App cache" rule: leave caches with their own entry
-				// in places, and Apple's own, alone.
-				if strings.HasSuffix(r.Title, "pp cache") && strings.Contains(filepath.ToSlash(n.Path()), "/com.apple.") {
-					continue
-				}
-				if r.Title == "App cache" && (n.Name == "diskwise" || known(n.Path(), u.Home)) {
+				if r.General && (n.Name == "diskwise" || strings.Contains(filepath.ToSlash(n.Path()), "/com.apple.") || known(n.Path(), u.Home)) {
 					continue
 				}
 				if !taken.take(n) {
 					continue
 				}
-				f := &Finding{Info: r.Info, Path: n.Path(), Nodes: []*scan.Node{n}, Cmd: r.Cmd, Whole: r.Whole, Purge: r.Purge, shared: r.Shared}
-				if moved != "" && !under(f.Path, moved) {
+				f := &Finding{Info: r.Info, Path: n.Path(), Nodes: []*scan.Node{n}, Whole: r.Whole, Purge: r.Purge, shared: r.Shared}
+				for _, c := range r.Cmd {
+					f.Cmd = append(f.Cmd, strings.ReplaceAll(c, "{drive}", scan.SystemRoot()[:1]))
+				}
+				if f.Cmd != nil && r.Env != "" {
+					f.Env = []string{r.Env + "=" + f.Path}
+				}
+				switch {
+				case moved == "":
+				case !scan.Within(f.Path, moved):
 					f.Note = fmt.Sprintf("%s now points to %s, so this older copy is probably unused.", r.Env, moved)
-					f.Cmd = nil // the command would clean the new place
+				case cacheRest[r.Env] == "" && !movedCache(r.Env, n):
+					f.Risk, f.Cmd = Careful, nil
+					f.Note = r.Env + " points here, but the folder also holds other files."
 				}
 				out = append(out, f)
 			}
@@ -247,7 +283,7 @@ func Detect(ctx context.Context, root *scan.Node, u clean.User) []*Finding {
 	findArtifacts(ctx, root, u, taken, &out)
 	files := <-opened
 	for _, f := range out {
-		keepReleases(f)
+		protect(f)
 		f.InUse = f.user(files)
 	}
 	Sort(out)
@@ -260,8 +296,6 @@ var cacheRest = map[string]string{
 	"npm_config_cache": "~/.npm",
 	"CBM_CACHE_DIR":    "~/.cache/codebase-memory-mcp",
 }
-
-func under(p, dir string) bool { return scan.Within(p, dir) }
 
 func known(p, home string) bool {
 	for _, r := range places {
@@ -331,11 +365,11 @@ func projectArea(p, scanRoot, home string) bool {
 		}
 		return true
 	}
-	if under(home, p) {
+	if scan.Within(home, p) {
 		return true
 	}
 	for _, ok := range []string{"/Volumes", "/mnt", "/media", "/srv"} {
-		if under(p, ok) {
+		if scan.Within(p, ok) {
 			return true
 		}
 	}
@@ -349,8 +383,8 @@ func projectArea(p, scanRoot, home string) bool {
 	switch strings.ToLower(first[0]) {
 	case "opt", "usr", "system", "applications", "library", "private", "var", "etc", "windows", "program files",
 		"program files (x86)", "programdata", "$recycle.bin", "recovery", "users", "home", "root", "nix", "snap", "lib", "lib64", "boot":
-		return !scan.SameName(scanRoot, scan.SystemRoot()) && !under(p, "/opt") && !under(p, "/usr") && !under(p, "/System") &&
-			!under(p, "/Applications") && !under(p, "/Library")
+		return !scan.SameName(scanRoot, scan.SystemRoot()) && !scan.Within(p, "/opt") && !scan.Within(p, "/usr") && !scan.Within(p, "/System") &&
+			!scan.Within(p, "/Applications") && !scan.Within(p, "/Library")
 	}
 	return runtime.GOOS == "windows" || !scan.SameName(scanRoot, scan.SystemRoot())
 }
@@ -384,7 +418,7 @@ func findArtifacts(ctx context.Context, root *scan.Node, u clean.User, taken cla
 			if names == nil {
 				names = list(p)
 			}
-			if a := matchArtifact(names, c.Name, c.Marks); a != nil && add(a.finding(ctx, u, c, p), c) {
+			if a := matchArtifact(names, c.Name, c.Marks); a != nil && (!a.venv || onlyVenv(cp)) && add(a.finding(ctx, u, c, p), c) {
 				continue
 			}
 			if c.Marks&scan.MarkCacheTag != 0 && add(&Finding{Info: taggedCache, Path: cp, Nodes: []*scan.Node{c}, Whole: true}, c) {
@@ -407,6 +441,19 @@ func findArtifacts(ctx context.Context, root *scan.Node, u clean.User, taken cla
 	for _, top := range root.Tops() {
 		walk(top, top.Name, top.Name)
 	}
+}
+
+// onlyVenv reports whether a folder holds a Python environment and nothing
+// else. With "python -m venv ." the project itself is the environment.
+func onlyVenv(dir string) bool {
+	for _, name := range list(dir) {
+		switch strings.ToLower(name) {
+		case "bin", "lib", "lib64", "include", "scripts", "share", "etc", "man", "pyvenv.cfg", ".gitignore", "cachedir.tag", ".lock", ".ds_store":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func list(dir string) []string {
@@ -480,16 +527,36 @@ func release(n *scan.Node) string {
 	return ""
 }
 
-// keepReleases moves build output with finished releases to a level where
-// it goes to the trash.
-func keepReleases(f *Finding) {
-	if f.Level() != Builds || !f.Whole {
+// precious folders hold work of the user, also when they are inside a cache.
+var precious = map[string]bool{".git": true, "LocalHistory": true, "virtualenvs": true}
+
+func holds(n *scan.Node, names map[string]bool) string {
+	for _, c := range n.Children {
+		if names[c.Name] {
+			return c.Name
+		}
+		if name := holds(c, names); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// protect moves findings with something valuable inside to the level that
+// goes to the trash.
+func protect(f *Finding) {
+	if !f.Selectable() || f.Risk == Careful || f.Cmd != nil {
 		return
 	}
 	for _, n := range f.Nodes {
-		if name := release(n); name != "" {
+		if name := release(n); name != "" && f.Again == Build {
 			f.Risk = Careful
 			f.Note = "Holds a finished release (" + name + "). Keep a copy if you need it."
+		}
+		// Downloaded packages come with .git folders of their own.
+		if name := holds(n, precious); name != "" && (name != ".git" || n.Child(".git") != nil || f.Level() == Leftovers) {
+			f.Risk = Careful
+			f.Note = "Holds a folder named " + name + ", which may be your work."
 		}
 	}
 }
@@ -517,8 +584,8 @@ func explainExact(p, home string) (Info, bool) {
 	}
 	for _, list := range [][]Rule{places, catalog} {
 		for i := range list {
-			if list[i].Match != nil && list[i].Title != "Browser and app web cache" {
-				continue // needs the tree, which is not known here
+			if list[i].Info == derivedData {
+				continue // its paths are only places to look
 			}
 			for _, pat := range list[i].Paths {
 				if matchPath(place(pat, home), p) {
