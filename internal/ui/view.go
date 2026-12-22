@@ -194,7 +194,7 @@ func howAdmin() string {
 	if runtime.GOOS == "windows" {
 		return "Run diskwise in an administrator terminal to see them."
 	}
-	return "Install the admin scanner to see them: install.sh --admin"
+	return "Install the admin scanner to see them: see README."
 }
 
 func (m *model) section(s string) string { return " " + bold(m.theme.text, s) }

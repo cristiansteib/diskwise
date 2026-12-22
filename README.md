@@ -5,19 +5,16 @@ what you can clean, and what each thing costs to have again.
 
 ## Install
 
-You need access to this repository and the [GitHub CLI](https://cli.github.com),
-logged in with `gh auth login`.
-
 macOS and Linux:
 
 ```sh
-gh api repos/cristiansteib/diskwise/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+curl -fsSL https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-gh api repos/cristiansteib/diskwise/contents/install.ps1 -H "Accept: application/vnd.github.raw" | Out-String | iex
+irm https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.ps1 | iex
 ```
 
 Run the same command again to update.
@@ -76,5 +73,5 @@ Cleaning runs with your own rights on macOS and Linux.
   Windows, so cleaning can free less than shown.
 - Things under 10 MB are not listed.
 
-To remove diskwise: `install.sh --uninstall`, or on Windows delete
+To remove diskwise: add ` -s -- --uninstall` to the install command, or on Windows delete
 `%LOCALAPPDATA%\Programs\diskwise`.

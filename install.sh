@@ -64,10 +64,10 @@ if [ -n "$build" ]; then
 	go build -trimpath -o "$tmp/diskwise" .
 	go build -trimpath -o "$tmp/diskwise-scan" ./cmd/diskwise-scan
 else
-	command -v gh >/dev/null || fail "Install the GitHub CLI first: https://cli.github.com"
-	gh auth status >/dev/null 2>&1 || fail "Log in first: gh auth login"
 	file=diskwise_${os}_${arch}.tar.gz
-	gh release download -R "$repo" -D "$tmp" -p "$file" -p checksums.txt
+	for f in "$file" checksums.txt; do
+		curl -fsSL -o "$tmp/$f" "https://github.com/$repo/releases/latest/download/$f"
+	done
 	want=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/checksums.txt")
 	[ -n "$want" ] && [ "$want" = "$(sha "$tmp/$file")" ] || fail "The download is damaged (checksum)."
 	tar -xzf "$tmp/$file" -C "$tmp"
