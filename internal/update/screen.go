@@ -127,7 +127,7 @@ func AtStart(current string) {
 	case err != nil || s.skipped || s.version == "":
 		return
 	case u.Managed():
-		fmt.Printf("diskwise %s is available. Update with: mise upgrade diskwise\n", s.version)
+		fmt.Printf("diskwise %s is available. Update with: mise upgrade github:cristiansteib/diskwise\n", s.version)
 		time.Sleep(checkTime)
 	case s.err != nil:
 		fmt.Fprintln(os.Stderr, "The update did not work:", s.err)
@@ -159,7 +159,7 @@ func Now(current string) error {
 	case s.version == "":
 		fmt.Println("diskwise", current, "is the latest version.")
 	case u.Managed():
-		fmt.Printf("diskwise %s is available. Update with: mise upgrade diskwise\n", s.version)
+		fmt.Printf("diskwise %s is available. Update with: mise upgrade github:cristiansteib/diskwise\n", s.version)
 	}
 	return nil
 }

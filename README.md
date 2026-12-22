@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.ps1 | 
 ```
 
 The app updates itself when it starts. Set `DISKWISE_NO_UPDATE=1` to turn this
-off. A copy installed by mise is updated with `mise upgrade`.
+off. A copy installed by mise is updated by mise.
 
 ## Use
 

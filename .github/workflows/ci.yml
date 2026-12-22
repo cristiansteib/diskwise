@@ -37,4 +37,5 @@ jobs:
           mise exec go -- go build -o bin/ .
           ./bin/diskwise version
           ./bin/diskwise disks
-          ./bin/diskwise summary -n 25
+          # The first scan of a Windows runner's slow disk takes 9 minutes.
+          if [ "$RUNNER_OS" != Windows ]; then ./bin/diskwise summary -n 25; fi
