@@ -50,26 +50,32 @@ func (m *model) render() string {
 	case m.res == nil:
 		body = m.viewScanning()
 	case m.tab == tabOverview && m.inKind:
-		body = m.split(m.viewKind(m.listWidth()), m.viewNodeHint(m.selected()))
+		body = m.withStrip(m.viewKind(m.listWidth()), m.viewKindHint())
 	case m.tab == tabOverview:
 		body = m.viewOverview(h)
 	case m.tab == tabExplore:
 		body = m.split(m.viewExplore(m.listWidth()), m.viewNodeHint(m.selected()))
 	case m.tab == tabClean:
-		hint := m.viewFinding()
-		if m.jobs != nil {
-			hint = m.viewJobs()
-		}
-		body = m.split(m.viewClean(m.listWidth()), hint)
-		if m.stripHeight() > 0 {
-			body = append(m.viewStrip(), body...)
-		}
+		body = m.withStrip(m.viewClean(m.listWidth()), m.viewFinding())
 	case m.tab == tabBig:
 		body = m.split(m.viewBig(m.listWidth()), m.viewNodeHint(m.selected()))
 	default:
 		body = m.viewCharts(h)
 	}
 	return m.header() + "\n" + block(body, m.w, h) + "\n" + m.footer()
+}
+
+// withStrip is a list of things to clean, with the charts above it. A
+// cleanup takes the place of the hint.
+func (m *model) withStrip(list, hint []string) []string {
+	if m.jobs != nil {
+		hint = m.viewJobs()
+	}
+	body := m.split(list, hint)
+	if m.stripHeight() > 0 {
+		body = append(m.viewStrip(), body...)
+	}
+	return body
 }
 
 func (m *model) bodyHeight() int { return m.h - 4 }
@@ -173,7 +179,7 @@ func (m *model) footer() string {
 		tabCharts:   "tab next · v disks · r rescan · ? help · q quit",
 	}[m.tab]
 	if m.tab == tabOverview && m.inKind {
-		keys = "enter explore · ← back · o show in folder · ? help · q quit"
+		keys = "space mark · c clean · x to trash · enter explore · ← back · ? help · q quit"
 	}
 	switch m.overlay {
 	case overlayConfirm:
@@ -183,7 +189,28 @@ func (m *model) footer() string {
 	case overlayVolumes:
 		keys = "space mark · a all · enter scan · esc cancel"
 	}
-	return pad(" "+status, m.w) + "\n" + pad(" "+fg(t.dim, keys), m.w)
+	version, w := m.viewVersion()
+	return pad(" "+status, m.w-w) + version + "\n" + pad(" "+fg(t.dim, keys), m.w)
+}
+
+// viewVersion says which version runs and whether there is a newer one.
+func (m *model) viewVersion() (string, int) {
+	if m.up == nil {
+		return "", 0
+	}
+	s := "diskwise " + m.up.Current
+	switch {
+	case !m.up.Released():
+		s += " · local build"
+	case m.latest != "":
+		s = fg(m.theme.warning, s+" is outdated ")
+		label := "u  Update to " + m.latest
+		w := ansi.StringWidth(s) + len(label) + 3
+		return s + m.button(label, updateKey, m.w-len(label)-3, m.h-2) + " ", w
+	case m.checked:
+		s += " · latest"
+	}
+	return fg(m.theme.dim, s) + " ", ansi.StringWidth(s) + 1
 }
 
 func (m *model) viewScanning() []string {
@@ -243,13 +270,25 @@ func (m *model) viewOverview(h int) []string {
 		return s
 	}
 	left := []string{m.section("What uses the space")}
+	can := m.kindSums()
+	extra := 0 // a column for what can be cleaned
+	if colW >= 60 {
+		extra = 11
+		left[0] = pad(left[0], colW-10) + fg(t.dim, "can clean")
+	}
+	canClean := func(k scan.Category) string {
+		if extra == 0 || can[k] < rules.MinSize {
+			return strings.Repeat(" ", extra)
+		}
+		return padLeft(human(can[k]), extra)
+	}
 	legend := func(c color.Color, char, name string, size int64) {
-		left = append(left, " "+fg(c, char+char)+" "+pad(name, colW-22)+padLeft(human(size), 9)+padLeft(pct(size, v.Total), 6))
+		left = append(left, " "+fg(c, char+char)+" "+pad(name, colW-22-extra)+padLeft(human(size), 9)+padLeft(pct(size, v.Total), 6))
 	}
 	for i, s := range m.res.Cats {
 		if s > 0 {
 			k := scan.Category(i)
-			left = append(left, " "+fg(t.cats[i], "██")+mark(" "+pad(k.String(), colW-22)+padLeft(human(s), 9)+padLeft(pct(s, v.Total), 6)))
+			left = append(left, " "+fg(t.cats[i], "██")+mark(" "+pad(k.String(), colW-22-extra)+padLeft(human(s), 9)+padLeft(pct(s, v.Total), 6)+canClean(k)))
 			leftLinks = append(leftLinks, link{y: len(left) - 1, open: func() { m.openKind(k) }})
 		}
 	}
@@ -348,38 +387,97 @@ func (m *model) clickBar(x int) {
 	}
 }
 
-// viewKind lists where one category uses space.
+// viewKind lists what uses the space of one category, and what of it can go.
 func (m *model) viewKind(w int) []string {
 	t := m.theme
-	out := []string{" " + fg(t.dim, "Overview › ") + fg(t.cats[m.kind], "██") + " " + bold(t.text, m.kind.String()) + "  " + fg(t.dim, human(m.inTotal))}
-	var listed int64
-	for _, p := range m.places {
-		listed += p.Size
+	y := headerHeight + m.stripHeight()
+	title := " " + fg(t.dim, "Overview › ") + fg(t.cats[m.kind], "██") + " " + bold(t.text, m.kind.String()) + "  " + fg(t.dim, human(m.inTotal))
+	if x := w - 9; len(m.marked) > 0 && !m.working {
+		title = pad(title, x) + m.button("Clean", "c", x, y)
 	}
-	about := fmt.Sprintf("%s places over 1 MB", count(int64(len(m.places))))
-	if small := m.inTotal - listed; small > 0 {
-		about += " · " + human(small) + " in smaller ones"
-	}
+	about := "Mark with space what you want to clean, then press c."
 	// A scan by an older admin scanner does not say of which kind small files are.
 	if missing := m.res.Cats[m.kind] - m.inTotal; m.oldScan() && missing > scan.BigFile {
 		about = "Without " + human(missing) + " in small files: update the admin scanner (see README)"
 	}
-	out = append(out, " "+fg(t.dim, about))
-	if len(m.places) == 0 {
+	about = " " + fg(t.dim, about)
+	if r := m.current(); r != nil && r.node != nil && r.node.Size == r.size && !m.working {
+		const label = "x  To trash"
+		x := w - len(label) - 4
+		about = pad(about, x) + m.button(label, "x", x, y+1)
+	}
+	out := []string{title, about}
+	if len(m.inRows) == 0 {
 		return append(out, "", fg(t.dim, "  Nothing over 1 MB."))
 	}
-	barW := max(8, w/6)
-	from, to := m.window(len(m.places))
+	from, to := m.window(len(m.inRows))
 	for i := from; i < to; i++ {
-		p := m.places[i]
-		name := printable(m.short(p.Node.Path()))
-		if p.Node.Dir {
-			name += "/"
+		r := m.inRows[i]
+		size := padLeft(human(r.size), 9)
+		s := ""
+		switch {
+		case r.part != "":
+			s = m.box(r) + " " + bold(t.text, pad(r.part, 26)+size)
+		case r.node != nil:
+			name := printable(m.short(r.node.Path()))
+			if r.node.Dir {
+				name += string(filepath.Separator)
+			}
+			s = "        " + size + "  " + tail(name, w-22)
+		default:
+			f := r.items[0]
+			s = "  " + m.box(r) + " " + m.badge(r.level) + " " + size + "  " + m.titleAndPath(f, w-22)
 		}
-		s := padLeft(human(p.Size), 9) + " " + bar(p.Size, m.places[0].Size, barW, t.cats[m.kind], t.track) + "  " + tail(name, w-barW-14)
 		out = append(out, m.line(i == m.cur[m.tab].at, s, w))
 	}
 	return out
+}
+
+// titleAndPath names one thing and where it is, in w cells.
+func (m *model) titleAndPath(f *rules.Finding, w int) string {
+	s := printable(f.Title)
+	flag := m.flag(f)
+	if room := w - ansi.StringWidth(s) - len(flag) - 2; room > 8 {
+		s += "  " + fg(m.theme.dim, tail(printable(m.short(f.Path)), room))
+	}
+	return s + fg(m.theme.dim, flag)
+}
+
+func (m *model) viewKindHint() []string {
+	r := m.current()
+	if r == nil {
+		return nil
+	}
+	t, w := m.theme, m.hintWidth()
+	text := func(out []string, c color.Color, s string) []string {
+		for _, l := range wrap(s, w) {
+			out = append(out, fg(c, l))
+		}
+		return out
+	}
+	switch {
+	case r.part == partClean:
+		out := text([]string{bold(t.text, r.part) + "  " + fg(t.dim, human(r.size)), ""}, t.text,
+			"The parts of "+m.kind.String()+" that the Clean up tab offers too. Press space here to mark all of them.")
+		var sums [rules.NumLevels]int64
+		for _, f := range r.items {
+			sums[f.Level()] += m.kindsOf(f)[m.kind]
+		}
+		return append(append(out, ""), m.bars(sums, w)...)
+	case r.part == partTool:
+		return text([]string{bold(t.text, r.part) + "  " + fg(t.dim, human(r.size)), ""}, t.text,
+			"Docker, virtual machines, simulators and system parts. Each line shows the command to use.")
+	case r.part == partRest:
+		return text([]string{bold(t.text, r.part) + "  " + fg(t.dim, human(r.size)), ""}, t.text,
+			"Needed, in use, or unknown to diskwise, so Clean up does not offer it. If you know that you do not need one, x moves it to the trash.")
+	case r.node != nil:
+		note := "Not in Clean up: needed, in use, or unknown to diskwise. x moves it to the trash."
+		if r.node.Size != r.size {
+			note = human(r.size) + " in this folder, without the lines above, are " + m.kind.String() + ". Press enter to see what is inside."
+		}
+		return append(text(nil, t.warning, note), append([]string{""}, m.viewNodeHint(r.node)...)...)
+	}
+	return m.viewFinding()
 }
 
 func (m *model) oldScan() bool { return m.freed+m.trashed == 0 && !m.res.Root.HasKinds() }
@@ -406,9 +504,22 @@ func (m *model) levelSums() (sums [rules.NumLevels]int64) {
 	return sums
 }
 
+// kindSums is how much of each category can be cleaned here.
+func (m *model) kindSums() (sums [scan.NumCats]int64) {
+	for _, f := range m.finds {
+		if f.Selectable() {
+			for k, s := range m.kindsOf(f) {
+				sums[k] += s
+			}
+		}
+	}
+	return sums
+}
+
 // levelBars shows how much each level frees.
-func (m *model) levelBars(w int) (out []string) {
-	sums := m.levelSums()
+func (m *model) levelBars(w int) []string { return m.bars(m.levelSums(), w) }
+
+func (m *model) bars(sums [rules.NumLevels]int64, w int) (out []string) {
 	most := slices.Max(sums[rules.Leftovers:])
 	for l := rules.Leftovers; l < rules.NumLevels; l++ {
 		out = append(out, " "+m.badge(l)+" "+pad(l.String(), 11)+bar(sums[l], most, w-25, m.theme.level(l), m.theme.track)+padLeft(human(sums[l]), 10))
@@ -542,23 +653,7 @@ func (m *model) viewClean(w int) []string {
 	from, to := m.window(len(m.rowList))
 	for i := from; i < to; i++ {
 		r := m.rowList[i]
-		n := 0
-		can := false
-		for _, f := range r.items {
-			can = can || f.Selectable()
-			if m.marked[f] {
-				n++
-			}
-		}
-		box := "[ ]"
-		switch {
-		case !can:
-			box = "   "
-		case n == len(r.items):
-			box = "[x]"
-		case n > 0:
-			box = "[-]"
-		}
+		box := m.box(r)
 		size := padLeft(human(sizeOf(r.items)), 9)
 		s := ""
 		switch {
@@ -573,15 +668,52 @@ func (m *model) viewClean(w int) []string {
 			if m.open[r.title] || m.filter != "" {
 				arrow = "▾"
 			}
-			s = "  " + box + " " + size + "  " + arrow + " " + printable(r.title) + fg(t.dim, fmt.Sprintf(" ×%d", len(r.items)))
+			s = "  " + box + " " + size + "  " + arrow + " " + m.chip(r) + printable(r.title) + fg(t.dim, fmt.Sprintf(" ×%d", len(r.items)))
 		case r.child:
 			s = "      " + box + " " + size + "  " + tail(printable(m.short(r.items[0].Path)), w-25-len(m.flag(r.items[0]))) + fg(t.dim, m.flag(r.items[0]))
 		default:
-			s = "  " + box + " " + size + "    " + printable(r.title) + fg(t.dim, m.flag(r.items[0]))
+			s = "  " + box + " " + size + "    " + m.chip(r) + m.titleAndPath(r.items[0], w-23)
 		}
 		out = append(out, m.line(i == m.cur[m.tab].at, s, w))
 	}
 	return out
+}
+
+// box shows how much of a line is marked.
+func (m *model) box(r row) string {
+	n, can := 0, false
+	for _, f := range r.items {
+		can = can || f.Selectable()
+		if m.marked[f] {
+			n++
+		}
+	}
+	switch {
+	case !can:
+		return "   "
+	case n == len(r.items):
+		return "[x]"
+	case n > 0:
+		return "[-]"
+	}
+	return "[ ]"
+}
+
+// chip is the color of the category that most of a line belongs to.
+func (m *model) chip(r row) string {
+	var sum [scan.NumCats]int64
+	for _, f := range r.items {
+		for k, s := range m.kindsOf(f) {
+			sum[k] += s
+		}
+	}
+	most := 0
+	for k := range sum {
+		if sum[k] > sum[most] {
+			most = k
+		}
+	}
+	return fg(m.theme.cats[most], "■") + " "
 }
 
 // flag says why a level does not mark something.
@@ -628,11 +760,11 @@ func (m *model) levelLine(l rules.Level) string {
 }
 
 func (m *model) viewFinding() []string {
-	if len(m.rowList) == 0 {
+	if m.current() == nil {
 		return nil
 	}
 	t, w := m.theme, m.hintWidth()
-	r := m.rowList[m.cur[tabClean].at]
+	r := *m.current()
 	size := human(sizeOf(r.items))
 	if r.title == "" {
 		out := []string{bold(t.level(r.level), fmt.Sprintf("Level %d: %s", int(r.level), r.level)) + "  " + fg(t.dim, size), ""}
@@ -644,6 +776,15 @@ func (m *model) viewFinding() []string {
 	}
 	f := r.items[0]
 	out := []string{bold(t.text, printable(f.Title)) + "  " + fg(t.dim, size), m.levelLine(f.Level())}
+	for k := range scan.NumCats { // where it is in the overview
+		var s int64
+		for _, f := range r.items {
+			s += m.kindsOf(f)[k]
+		}
+		if s >= scan.BigFile {
+			out = append(out, fg(t.cats[k], "■")+" "+fg(t.dim, k.String()+" "+human(s)))
+		}
+	}
 	if !m.wide() {
 		return append(out, m.hint(f.Info, sizeOf(r.items))...)
 	}
@@ -781,7 +922,13 @@ func (m *model) viewConfirm(h int) []string {
 	if down > 0 {
 		out = append(out, " "+fg(t.warning, "↓ up to "+human(down)+" of this must be downloaded again if you need it"))
 	}
-	out = append(out, " "+fg(t.dim, "Quit the apps that use these files first."), "")
+	out = append(out, " "+fg(t.dim, "Quit the apps that use these files first."))
+	if m.pending[0].lose != "" {
+		for _, l := range wrap("If you lose it: "+m.pending[0].lose, m.w-2) {
+			out = append(out, " "+fg(t.warning, l))
+		}
+	}
+	out = append(out, "")
 	room := max(1, h-len(out)-2)
 	for i, j := range m.pending {
 		if i == room {
@@ -824,7 +971,7 @@ func (m *model) viewHelp() []string {
 		{"← →", "in Clean up: choose how deep to clean, level 1 to 4"},
 		{"space", "mark or unmark a line, a group or a whole level"}, {"enter", "open a group or folder"}, {"e", "show the item in Explore"}, {"/", "filter the clean-up list"}, {"c", "clean what is marked (asks first)"},
 		{"x", "move the selected file or folder to the trash (asks first)"}, {"o", "show in the file manager"},
-		{"v", "choose the disks to scan"}, {"r", "scan again"}, {"q", "quit"},
+		{"v", "choose the disks to scan"}, {"r", "scan again"}, {"u", "update diskwise, when there is a new version"}, {"q", "quit"},
 	} {
 		out = append(out, "  "+bold(m.theme.text, pad(k[0], 12))+fg(m.theme.dim, k[1]))
 	}

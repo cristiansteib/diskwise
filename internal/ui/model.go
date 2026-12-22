@@ -16,6 +16,7 @@ import (
 	"diskwise/internal/clean"
 	"diskwise/internal/rules"
 	"diskwise/internal/scan"
+	"diskwise/internal/update"
 )
 
 const (
@@ -41,6 +42,9 @@ const (
 // levelKey and a number stand for a click on a level.
 const levelKey = "level "
 
+// updateKey stands for a click on the new version.
+const updateKey = "update"
+
 type cursor struct{ at, top int }
 
 // move changes the position and keeps it inside n rows and the window.
@@ -59,7 +63,8 @@ type job struct {
 	title string
 	size  int64
 	trash bool
-	purge bool // empties the trash
+	purge bool   // empties the trash
+	lose  string // what happens without it, for one that no rule offers
 	cmd   []string
 	again rules.Again
 	paths []string // measured again afterwards
@@ -99,8 +104,8 @@ type model struct {
 	links   []link // what the overview on screen can open
 	link    int    // the selected one
 	kind    scan.Category
-	inKind  bool // the overview shows the places of kind
-	places  []scan.Place
+	inKind  bool // the overview shows what uses the space of kind
+	inRows  []row
 	inTotal int64 // space of kind, with places too small to list
 	freed   int64
 	trashed int64
@@ -117,6 +122,11 @@ type model struct {
 	live    live
 	status  string
 	failed  bool
+
+	up       *update.Updater
+	latest   string // a newer version, when there is one
+	checked  bool   // latest is known
+	updating bool   // the user wants latest
 }
 
 // link is a line of the overview that opens something.
@@ -144,12 +154,18 @@ type (
 		vol   scan.Volume
 	}
 	openedMsg struct{ err error }
+	latestMsg struct {
+		version string
+		err     error
+	}
+	checkMsg struct{} // time to look for a new version
 )
 
 // Run starts the interface. Without roots it asks which disks to scan, unless
-// there is only one.
-func Run(roots []string, u clean.User) error {
+// there is only one. It reports whether the user asked to update the app.
+func Run(roots []string, u clean.User, up *update.Updater) (bool, error) {
 	m := newModel(roots, u)
+	m.up = up
 	if len(roots) == 0 {
 		m.volumes = scan.Volumes()
 		m.roots = []string{scan.SystemRoot()}
@@ -161,7 +177,7 @@ func Run(roots []string, u clean.User) error {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	return err
+	return m.updating, err
 }
 
 func newModel(roots []string, u clean.User) *model {
@@ -170,10 +186,38 @@ func newModel(roots []string, u clean.User) *model {
 }
 
 func (m *model) Init() tea.Cmd {
-	if m.overlay == overlayVolumes {
-		return tea.RequestBackgroundColor
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, m.lookForUpdate()}
+	if m.overlay != overlayVolumes {
+		cmds = append(cmds, m.startScan())
 	}
-	return tea.Batch(tea.RequestBackgroundColor, m.startScan())
+	return tea.Batch(cmds...)
+}
+
+func (m *model) lookForUpdate() tea.Cmd {
+	if m.up == nil || m.up.Off() {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		v, err := m.up.Latest(ctx)
+		return latestMsg{v, err}
+	}
+}
+
+// startUpdate closes the app; the update then runs and starts the new one.
+func (m *model) startUpdate() tea.Cmd {
+	switch {
+	case m.latest == "":
+	case m.working:
+		m.say("Wait until the cleanup is done.")
+	case m.up.Managed():
+		m.say("Update with: " + update.HowMise)
+	default:
+		m.updating = true
+		return tea.Quit
+	}
+	return nil
 }
 
 // pickDisks opens the disk list with the current disks marked.
@@ -204,7 +248,7 @@ func (m *model) startScan() tea.Cmd {
 	m.cur = [numTabs]cursor{}
 	m.freed, m.trashed, m.status, m.failed = 0, 0, "", false
 	m.level, m.filter, m.typing = 0, "", false
-	m.link, m.inKind, m.places = 0, false, nil
+	m.link, m.inKind, m.inRows = 0, false, nil
 	progs := make([]*scan.Progress, len(m.roots))
 	for i := range progs {
 		progs[i] = &scan.Progress{}
@@ -266,6 +310,13 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		}
 	case cleanedMsg:
 		return m.cleaned(msg)
+	case latestMsg:
+		if msg.err == nil {
+			m.latest, m.checked = msg.version, true
+		}
+		return tea.Tick(time.Hour, func(time.Time) tea.Msg { return checkMsg{} })
+	case checkMsg:
+		return m.lookForUpdate()
 	case openedMsg:
 		if msg.err != nil {
 			m.fail(msg.err)
@@ -374,6 +425,8 @@ func (m *model) key(k string) tea.Cmd {
 			return nil
 		}
 		return tea.Quit
+	case "u", updateKey:
+		return m.startUpdate()
 	case "?":
 		m.overlay = overlayHelp
 		return nil
@@ -485,8 +538,8 @@ func (m *model) key(k string) tea.Cmd {
 			m.move(0)
 		}
 	case "space", " ":
-		if m.tab == tabClean && len(m.rowList) > 0 {
-			m.toggle(m.rowList[m.cur[tabClean].at])
+		if r := m.current(); r != nil {
+			m.toggle(*r)
 		}
 	case "c":
 		m.askClean()
@@ -540,15 +593,15 @@ func (m *model) click(x, y int) tea.Cmd {
 	}
 	by := i - m.cur[m.tab].at
 	m.move(by)
-	if m.tab == tabClean {
+	if r := m.current(); r != nil && r.items != nil {
 		box := 2 // where its [ ] is
-		if r := m.rowList[i]; r.child {
+		if r.child {
 			box = 8
 		} else if r.title != "" {
 			box = 4
 		}
 		if x >= box && x < box+3 {
-			m.toggle(m.rowList[i])
+			m.toggle(*r)
 			m.move(i - m.cur[m.tab].at)
 			return nil
 		}
@@ -559,10 +612,72 @@ func (m *model) click(x, y int) tea.Cmd {
 	return nil
 }
 
-// openKind lists the places of a category.
+// openKind lists what uses the space of a category.
 func (m *model) openKind(k scan.Category) {
 	m.kind, m.inKind, m.cur[tabOverview] = k, true, cursor{}
-	m.places, m.inTotal = scan.Places(m.res.Root, k, m.user.Home)
+	m.buildKind()
+	if len(m.inRows) > 1 {
+		m.cur[tabOverview].at = 1 // the first line is a title
+	}
+}
+
+// The parts of the list of a category.
+const (
+	partClean = "You can clean"
+	partTool  = "Cleaned by its own tool"
+	partRest  = "The rest"
+)
+
+// buildKind lists what can be cleaned first, and then all else.
+func (m *model) buildKind() {
+	m.inRows, m.inTotal = nil, 0
+	skip := map[*scan.Node]bool{}
+	var parts [3]row
+	var lines [3][]row
+	add := func(i int, r row) {
+		parts[i].size += r.size
+		parts[i].items = append(parts[i].items, r.items...)
+		lines[i] = append(lines[i], r)
+	}
+	for _, f := range m.finds {
+		size := m.kindsOf(f)[m.kind]
+		for _, n := range f.Nodes {
+			skip[n] = true
+		}
+		m.inTotal += size
+		if size < scan.BigFile {
+			continue
+		}
+		i := 0
+		if !f.Selectable() {
+			i = 1
+		}
+		add(i, row{level: f.Level(), title: f.Title, items: []*rules.Finding{f}, one: true, size: size})
+	}
+	rest, total := scan.Places(m.res.Root, m.kind, m.user.Home, skip)
+	m.inTotal += total
+	for _, p := range rest {
+		add(2, row{title: p.Node.Name, node: p.Node, size: p.Size})
+	}
+	for i, name := range []string{partClean, partTool, partRest} {
+		if lines[i] == nil {
+			continue
+		}
+		sort.SliceStable(lines[i], func(a, b int) bool { return lines[i][a].size > lines[i][b].size })
+		parts[i].part = name
+		m.inRows = append(append(m.inRows, parts[i]), lines[i]...)
+	}
+}
+
+// current is the selected line of a list with things to clean.
+func (m *model) current() *row {
+	switch {
+	case m.tab == tabClean && len(m.rowList) > 0:
+		return &m.rowList[m.cur[tabClean].at]
+	case m.tab == tabOverview && m.inKind && len(m.inRows) > 0:
+		return &m.inRows[m.cur[tabOverview].at]
+	}
+	return nil
 }
 
 // openClean shows a level of the clean-up list, or one kind of thing in it.
@@ -579,13 +694,17 @@ func (m *model) openClean(l rules.Level, title string) {
 }
 
 // row is a line of the clean-up list: a level, a group of similar things, or
-// one thing.
+// one thing. In the list of a category it is a part, or one thing.
 type row struct {
 	level rules.Level
 	title string // empty for a level
 	items []*rules.Finding
 	one   bool // items has one thing, shown on this line
 	child bool // belongs to an unfolded group
+
+	part string     // name of a part, in the list of a category
+	node *scan.Node // a place that is not in the clean-up list
+	size int64      // how much of the category it holds
 }
 
 // buildRows arranges the findings by level and kind, largest kind first.
@@ -664,6 +783,12 @@ func (m *model) fold() {
 
 // toggle marks everything on a line, or unmarks it when all is marked.
 func (m *model) toggle(r row) {
+	if r.items == nil {
+		if r.node != nil {
+			m.say("Clean up does not know this one. Press x to move it to the trash.")
+		}
+		return
+	}
 	var can []*rules.Finding
 	all, busy := true, ""
 	for _, f := range r.items {
@@ -734,7 +859,7 @@ func (m *model) rows() int {
 	switch m.tab {
 	case tabOverview:
 		if m.inKind {
-			return len(m.places)
+			return len(m.inRows)
 		}
 	case tabExplore:
 		if m.dir != nil {
@@ -756,15 +881,14 @@ func (m *model) selected() *scan.Node {
 	}
 	i := m.cur[m.tab].at
 	switch m.tab {
-	case tabOverview:
-		return m.places[i].Node
 	case tabExplore:
 		return m.dir.Children[i]
-	case tabClean:
-		if !m.rowList[i].one {
-			return nil
+	case tabClean, tabOverview:
+		r := m.current()
+		if r.node != nil || !r.one {
+			return r.node
 		}
-		f := m.rowList[i].items[0]
+		f := r.items[0]
 		if len(f.Nodes) == 1 {
 			return f.Nodes[0]
 		}
@@ -788,12 +912,26 @@ func (m *model) show(path string) tea.Cmd {
 }
 
 func (m *model) askTrash() {
-	if m.tab != tabExplore && m.tab != tabBig {
+	if m.tab == tabClean || m.tab == tabCharts {
 		return
 	}
 	n := m.selected()
 	if n == nil {
 		return
+	}
+	if r := m.current(); r != nil { // the list of a category
+		if r.node == nil {
+			m.say("Mark this with space, then press c to clean it.")
+			if !r.items[0].Selectable() {
+				m.toggle(*r) // says how
+			}
+			return
+		}
+		if n.Size != r.size {
+			m.explore(n)
+			m.say(printable(n.Name) + " also holds other things. Choose here what to move to the trash.")
+			return
+		}
 	}
 	if m.working {
 		m.say("Wait until the cleanup is done.")
@@ -804,13 +942,14 @@ func (m *model) askTrash() {
 		m.fail(err)
 		return
 	}
-	m.pending = []job{{title: n.Name, size: n.Size, trash: true, paths: []string{p}, kinds: scan.KindsOf(n),
+	in, _ := rules.Explain(p, m.user.Home)
+	m.pending = []job{{title: n.Name, size: n.Size, trash: true, lose: in.Lose, paths: []string{p}, kinds: scan.KindsOf(n),
 		run: func(u clean.User) error { return u.Trash(p) }}}
 	m.overlay = overlayConfirm
 }
 
 func (m *model) askClean() {
-	if m.tab != tabClean {
+	if m.current() == nil {
 		return
 	}
 	if m.working {
@@ -831,7 +970,11 @@ func (m *model) askClean() {
 	// Empty the trash first, or it would take what this run moves there.
 	sort.SliceStable(m.pending, func(i, j int) bool { return m.pending[i].purge && !m.pending[j].purge })
 	if len(m.pending) == 0 {
-		m.say("Mark something with space first, or press → to choose a level.")
+		if m.tab == tabClean {
+			m.say("Mark something with space first, or press → to choose a level.")
+		} else {
+			m.say("Mark something with space first.")
+		}
 		return
 	}
 	m.overlay = overlayConfirm
@@ -910,7 +1053,7 @@ func (m *model) cleaned(msg cleanedMsg) tea.Cmd {
 		m.say(fmt.Sprintf("%s %s · %s", verb, human(gone), printable(msg.job.title)))
 	}
 	if m.inKind { // its nodes may be gone
-		m.places, m.inTotal = scan.Places(m.res.Root, m.kind, m.user.Home)
+		m.buildKind()
 	}
 	for t := range m.cur {
 		saved := m.tab

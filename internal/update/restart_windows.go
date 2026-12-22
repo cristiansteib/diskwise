@@ -10,7 +10,7 @@ import (
 func (u *Updater) Restart() error {
 	cmd := exec.Command(u.Exe, os.Args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), skipEnv+"=1")
+	cmd.Env = append(os.Environ(), doneEnv+"=1")
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {

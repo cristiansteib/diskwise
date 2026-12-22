@@ -35,7 +35,7 @@ func TestPlaces(t *testing.T) {
 	for k, want := range map[Category][]string{
 		CatDev: {"app/node_modules"}, CatCode: {"app/src"}, CatMedia: {"stuff/film.mp4", "Pictures"},
 	} {
-		list, _ := Places(res.Root, k, h)
+		list, _ := Places(res.Root, k, h, nil)
 		var got []string
 		for _, p := range list {
 			rel, _ := filepath.Rel(h, p.Node.Path())
@@ -52,9 +52,13 @@ func TestPlaces(t *testing.T) {
 		}
 	}
 	for k := range NumCats { // nothing is lost or counted twice
-		if _, total := Places(res.Root, k, h); total != res.Cats[k] {
+		if _, total := Places(res.Root, k, h, nil); total != res.Cats[k] {
 			t.Errorf("%s: %d, want %d", k, total, res.Cats[k])
 		}
+	}
+	mods := res.Root.Find(filepath.Join(h, "app", "node_modules", "a"))
+	if _, total := Places(res.Root, CatDev, h, map[*Node]bool{mods: true}); total != res.Cats[CatDev]-mods.Size {
+		t.Errorf("a skipped folder must not count: %d", total)
 	}
 	if got := KindsOf(res.Root); got != res.Cats {
 		t.Errorf("%v, want %v", got, res.Cats)

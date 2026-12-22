@@ -17,10 +17,10 @@ type Place struct {
 var shelves = map[string]bool{".cache": true, "Caches": true, "Logs": true, "Temp": true, ".Trash": true}
 
 // Places lists where a category uses space, largest first. total is all of
-// it, including places under 1 MB, which are not listed. home and the folders
-// above it are never shown as one place.
-func Places(root *Node, k Category, home string) (list []Place, total int64) {
-	f := finder{kind: k, home: home}
+// it, including places under 1 MB, which are not listed. Nodes in skip count
+// for nothing. home and the folders above it are never shown as one place.
+func Places(root *Node, k Category, home string, skip map[*Node]bool) (list []Place, total int64) {
+	f := finder{kind: k, home: home, skip: skip}
 	for _, top := range root.Tops() {
 		f.top = top
 		l := f.walk(top, top.Name, contextCat(top.Name))
@@ -39,6 +39,7 @@ func Places(root *Node, k Category, home string) (list []Place, total int64) {
 type finder struct {
 	kind Category
 	home string
+	skip map[*Node]bool
 	top  *Node
 	out  []Place
 }
@@ -58,6 +59,9 @@ func (l *loose) add(p Place) {
 }
 
 func (f *finder) walk(n *Node, path string, cat Category) (l loose) {
+	if f.skip[n] {
+		return l
+	}
 	if !n.Dir {
 		l.all = n.Size
 		if fileCat(n.Name, cat) == f.kind {
@@ -66,7 +70,7 @@ func (f *finder) walk(n *Node, path string, cat Category) (l loose) {
 		return l
 	}
 	if cat != CatOther && cat == f.kind && n != f.top && !shelves[n.Name] && !isDirPath(path) {
-		f.out = append(f.out, Place{n, sumKinds(n, path, cat)[f.kind]})
+		f.out = append(f.out, Place{n, sumKinds(n, path, cat, f.skip)[f.kind]})
 		return l
 	}
 	l.all = n.SmallSize
@@ -104,15 +108,17 @@ func (f *finder) walk(n *Node, path string, cat Category) (l loose) {
 func KindsOf(n *Node) [NumCats]int64 {
 	path := n.Path()
 	if !n.Dir {
-		return sumKinds(n, path, contextCat(filepath.Dir(path)))
+		return sumKinds(n, path, contextCat(filepath.Dir(path)), nil)
 	}
-	return sumKinds(n, path, contextCat(path))
+	return sumKinds(n, path, contextCat(path), nil)
 }
 
-func sumKinds(n *Node, path string, cat Category) (sum [NumCats]int64) {
+func sumKinds(n *Node, path string, cat Category, skip map[*Node]bool) (sum [NumCats]int64) {
 	var add func(*Node, string, Category)
 	add = func(n *Node, path string, cat Category) {
 		switch {
+		case skip[n]:
+			return
 		case !n.Dir:
 			sum[fileCat(n.Name, cat)] += n.Size
 		case cat == CatOther && n.Kinds != nil:

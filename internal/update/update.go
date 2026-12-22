@@ -38,16 +38,21 @@ type Updater struct {
 
 // New prepares an update of the running program.
 func New(current string) (*Updater, error) {
+	u := &Updater{Base: releases, Current: current}
 	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		return nil, err
+	if err != nil {
+		return u, err
 	}
 	_ = os.Remove(exe + ".old") // left by an update on Windows
-	return &Updater{Base: releases, Current: current, Exe: exe}, nil
+	u.Exe = exe
+	return u, nil
 }
+
+// Off reports whether this program does not look for updates.
+func (u *Updater) Off() bool { return !u.Released() || os.Getenv(skipEnv) != "" }
 
 // Released reports whether this program is a release, not a local build.
 func (u *Updater) Released() bool { return semver.IsValid("v" + u.Current) }
@@ -88,6 +93,9 @@ func (u *Updater) Latest(ctx context.Context) (string, error) {
 // Install downloads a version, checks it and puts it in place. progress gets
 // the share that is downloaded, from 0 to 1.
 func (u *Updater) Install(ctx context.Context, version string, progress func(float64)) error {
+	if u.Exe == "" {
+		return errors.New("cannot find the file of this program")
+	}
 	name, bin := fmt.Sprintf("diskwise_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH), "diskwise"
 	if runtime.GOOS == "windows" {
 		name, bin = fmt.Sprintf("diskwise_windows_%s.zip", runtime.GOARCH), "diskwise.exe"
@@ -195,3 +203,6 @@ func replace(exe string, program []byte) error {
 
 // checkTime is how long the start may wait for the answer about updates.
 const checkTime = 2 * time.Second
+
+// askTime is the same for an update that the user asked for.
+const askTime = 20 * time.Second

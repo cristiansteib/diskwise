@@ -13,8 +13,10 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-// skipEnv turns off the check at the start.
-const skipEnv = "DISKWISE_NO_UPDATE"
+const (
+	skipEnv = "DISKWISE_NO_UPDATE" // set by the user: never look for updates
+	doneEnv = "DISKWISE_UPDATED"   // set by Restart: do not look again at once
+)
 
 type (
 	tickMsg   struct{}
@@ -123,19 +125,28 @@ func (u *Updater) run(check time.Duration) (*screen, error) {
 	return s, err
 }
 
+// HowMise is the command that updates a copy installed by mise.
+const HowMise = "mise upgrade github:cristiansteib/diskwise"
+
 // AtStart updates a release before the app opens, and restarts it. Without
 // a connection the app opens as it is.
-func AtStart(current string) {
-	u, err := New(current)
-	if err != nil || !u.Released() || os.Getenv(skipEnv) != "" {
-		return
+func (u *Updater) AtStart() {
+	if !u.Off() && os.Getenv(doneEnv) == "" {
+		u.apply(checkTime)
 	}
-	s, err := u.run(checkTime)
+}
+
+// Apply updates and restarts when the user asks for it in the app. It returns
+// when that did not work.
+func (u *Updater) Apply() { u.apply(askTime) }
+
+func (u *Updater) apply(check time.Duration) {
+	s, err := u.run(check)
 	switch {
 	case err != nil || s.skipped || s.version == "":
 		return
 	case u.Managed():
-		fmt.Printf("diskwise %s is available. Update with: mise upgrade github:cristiansteib/diskwise\n", s.version)
+		fmt.Printf("diskwise %s is available. Update with: %s\n", s.version, HowMise)
 		time.Sleep(checkTime)
 	case s.err != nil:
 		fmt.Fprintln(os.Stderr, "The update did not work:", s.err)
@@ -148,15 +159,11 @@ func AtStart(current string) {
 }
 
 // Now updates when the user asks for it.
-func Now(current string) error {
-	u, err := New(current)
-	if err != nil {
-		return err
-	}
+func (u *Updater) Now() error {
 	if !u.Released() {
 		return errors.New("this is a local build; update it from its checkout")
 	}
-	s, err := u.run(20 * time.Second)
+	s, err := u.run(askTime)
 	switch {
 	case err != nil:
 		return err
@@ -165,9 +172,9 @@ func Now(current string) error {
 	case s.skipped:
 		return errors.New("cancelled")
 	case s.version == "":
-		fmt.Println("diskwise", current, "is the latest version.")
+		fmt.Println("diskwise", u.Current, "is the latest version.")
 	case u.Managed():
-		fmt.Printf("diskwise %s is available. Update with: mise upgrade github:cristiansteib/diskwise\n", s.version)
+		fmt.Printf("diskwise %s is available. Update with: %s\n", s.version, HowMise)
 	}
 	return nil
 }

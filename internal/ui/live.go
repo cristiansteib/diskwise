@@ -130,7 +130,7 @@ func (m *model) step() tea.Cmd {
 
 // stripHeight is the space for the charts above the clean-up list.
 func (m *model) stripHeight() int {
-	if m.tab != tabClean || m.bodyHeight() < 20 || !m.wide() && m.bodyHeight() < 28 {
+	if m.tab != tabClean && (m.tab != tabOverview || !m.inKind) || m.bodyHeight() < 20 || !m.wide() && m.bodyHeight() < 28 {
 		return 0
 	}
 	return 4

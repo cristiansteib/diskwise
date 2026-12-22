@@ -34,7 +34,11 @@ func run(args []string) error {
 			args[0] = "version"
 			return cli.Run(context.Background(), os.Stdout, u, args)
 		case args[0] == "update":
-			return update.Now(cli.Version)
+			up, err := update.New(cli.Version)
+			if err != nil {
+				return err
+			}
+			return up.Now()
 		case args[0] == "help" || args[0] == "-h" || args[0] == "--help":
 			fmt.Print(cli.Usage)
 			return nil
@@ -54,6 +58,13 @@ func run(args []string) error {
 		}
 		roots = []string{root}
 	}
-	update.AtStart(cli.Version)
-	return ui.Run(roots, u)
+	up, _ := update.New(cli.Version) // without its own path it only cannot update
+	up.AtStart()
+	for {
+		again, err := ui.Run(roots, u, up)
+		if err != nil || !again {
+			return err
+		}
+		up.Apply()
+	}
 }

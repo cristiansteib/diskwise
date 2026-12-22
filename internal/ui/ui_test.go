@@ -16,6 +16,7 @@ import (
 	"diskwise/internal/clean"
 	"diskwise/internal/rules"
 	"diskwise/internal/scan"
+	"diskwise/internal/update"
 )
 
 func press(m *model, keys ...string) {
@@ -84,6 +85,7 @@ func load(t *testing.T, root string, u clean.User) *model {
 
 func TestEveryScreenFits(t *testing.T) {
 	m := fixture(t)
+	m.up, m.latest = &update.Updater{Current: "1.0.0"}, "1.1.0"
 	for _, size := range [][2]int{{60, 16}, {80, 24}, {99, 30}, {100, 30}, {120, 36}, {220, 60}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		for tab := range numTabs + 1 {
@@ -271,8 +273,8 @@ func TestClickOverview(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
 		m.tab, m.inKind = tabOverview, false
 		click("Caches, logs & temp")
-		if !m.inKind || m.kind != scan.CatCache || len(m.places) < 2 {
-			t.Fatalf("width %d: kind %v %s, %d places", w, m.inKind, m.kind, len(m.places))
+		if !m.inKind || m.kind != scan.CatCache || len(m.inRows) < 3 {
+			t.Fatalf("width %d: kind %v %s, %d places", w, m.inKind, m.kind, len(m.inRows))
 		}
 		click(filepath.Join("cache", "two")) // selects
 		if m.tab != tabOverview || m.selected().Name != "two" {
@@ -341,6 +343,92 @@ func TestLiveChart(t *testing.T) {
 	}
 	if !strings.Contains(m.render(), "✓ Freed") {
 		t.Error("the result is not shown")
+	}
+}
+
+// A category lists what can go before the rest, and cleans it from there.
+func TestCleanInKind(t *testing.T) {
+	m := fixture(t)
+	for k := range scan.NumCats {
+		m.openKind(k)
+		if m.inTotal != m.res.Cats[k] {
+			t.Errorf("%s: %d listed of %d", k, m.inTotal, m.res.Cats[k])
+		}
+	}
+	m.openKind(scan.CatCache)
+	if m.inRows[0].part != partClean || len(m.inRows[0].items) != 2 {
+		t.Fatalf("%+v", m.inRows)
+	}
+	press(m, "g", "space")
+	if len(m.marked) != 2 {
+		t.Fatalf("space on the first line marked %d", len(m.marked))
+	}
+	press(m, "g", "down", "space", "c")
+	if len(m.pending) != 1 {
+		t.Fatalf("%d pending, want 1", len(m.pending))
+	}
+	drain(m, m.key("y"))
+	if m.failed || m.freed < rules.MinSize || len(m.finds) != 2 || m.inTotal != m.res.Cats[scan.CatCache] {
+		t.Errorf("%s: freed %d, %d findings", m.status, m.freed, len(m.finds))
+	}
+	if !strings.Contains(m.render(), "✓ Freed") {
+		t.Error("the result is not shown")
+	}
+}
+
+// x takes a whole folder only when the line stands for all of it.
+func TestTrashInKind(t *testing.T) {
+	m := fixture(t)
+	n := m.res.Root.Child("work")
+	m.tab = tabOverview
+	set := func(size int64) {
+		m.inKind, m.inRows, m.cur[tabOverview] = true, []row{{title: "work", node: n, size: size}}, cursor{}
+	}
+	set(n.Size)
+	press(m, "x")
+	if m.overlay != overlayConfirm || len(m.pending) != 1 {
+		t.Fatalf("x must ask: %s", m.status)
+	}
+	press(m, "n")
+	set(n.Size - 1)
+	press(m, "x")
+	if m.overlay != overlayNone || m.tab != tabExplore {
+		t.Error("a folder with other things in it must open in Explore")
+	}
+}
+
+func TestVersion(t *testing.T) {
+	m := fixture(t)
+	show := func(want string) {
+		t.Helper()
+		if !strings.Contains(ansi.Strip(m.render()), want) {
+			t.Errorf("%q is not on screen", want)
+		}
+	}
+	m.up = &update.Updater{Current: "dev"}
+	show("diskwise dev · local build")
+	m.up = &update.Updater{Current: "1.0.0", Exe: "/x"}
+	show("diskwise 1.0.0 ")
+	m.Update(latestMsg{})
+	show("diskwise 1.0.0 · latest")
+	if press(m, "u"); m.updating {
+		t.Error("there is nothing to update to")
+	}
+	m.Update(latestMsg{version: "1.1.0"})
+	show("diskwise 1.0.0 is outdated")
+	b := m.buttons[len(m.buttons)-1]
+	line := []rune(strings.Split(ansi.Strip(m.render()), "\n")[b.y])
+	if got := string(line[b.x : b.x+b.w]); got != " u  Update to 1.1.0 " {
+		t.Errorf("the button is at %q", got)
+	}
+	m.working = true
+	if press(m, "u"); m.updating {
+		t.Error("a cleanup must end first")
+	}
+	m.working = false
+	m.Update(tea.MouseClickMsg{X: b.x, Y: b.y, Button: tea.MouseLeft})
+	if !m.updating {
+		t.Error("the button must start the update")
 	}
 }
 

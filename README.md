@@ -23,8 +23,9 @@ Without mise, on Windows (PowerShell):
 irm https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.ps1 | iex
 ```
 
-The app updates itself when it starts. Set `DISKWISE_NO_UPDATE=1` to turn this
-off. A copy installed by mise is updated by mise.
+The app updates itself when it starts. While it runs, it shows its version at the
+bottom, and `u` installs a newer one. Set `DISKWISE_NO_UPDATE=1` to turn this off.
+A copy installed by mise is updated by mise.
 
 ## Use
 
@@ -37,8 +38,8 @@ diskwise help                # all commands
 ```
 
 Everything in the app works with the mouse and the keyboard. In Overview, open a
-kind of file to see its biggest places, or a level to see what it cleans. In
-Clean up, a chart shows what you marked by kind, and shrinks while it is cleaned.
+kind of file to see what it holds and clean it there, or a level to see what it
+cleans. A chart shows what you marked by kind, and shrinks while it is cleaned.
 
 `?` lists the keys. The commands print JSON with `--json`.
 
