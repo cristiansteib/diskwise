@@ -75,3 +75,14 @@ func TestCleanNeedsYes(t *testing.T) {
 		t.Error("the cache folder must stay")
 	}
 }
+
+func TestScanIsKept(t *testing.T) {
+	a := &app{ctx: context.Background(), cacheDir: t.TempDir()}
+	root := t.TempDir()
+	if _, err := a.scan(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.cacheFile(root)); err != nil {
+		t.Error(err)
+	}
+}

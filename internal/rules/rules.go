@@ -180,8 +180,8 @@ func below(pattern, dir string) ([]string, bool) {
 	sep := string(filepath.Separator)
 	split := func(p string) []string { return strings.Split(strings.TrimSuffix(p, sep), sep) }
 	parts, above := split(pattern), split(dir)
-	if len(above) > len(parts) {
-		return nil, false
+	if pattern == "" || len(above) > len(parts) {
+		return nil, false // rules for other systems have empty patterns
 	}
 	for i, name := range above {
 		if !match(parts[i], name) {

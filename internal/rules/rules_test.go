@@ -284,3 +284,23 @@ func TestCatalogIsComplete(t *testing.T) {
 		level[in.Title] = in.Level()
 	}
 }
+
+// No rule may match a disk, the home folder or a folder above them.
+func TestNoRuleTakesTooMuch(t *testing.T) {
+	sys, home := scan.SystemRoot(), filepath.FromSlash("/Users/me")
+	if runtime.GOOS == "windows" {
+		home = sys + `Users\me`
+	}
+	for _, r := range append(append([]Rule{}, catalog...), places...) {
+		if r.Risk == Keep {
+			continue
+		}
+		for _, p := range r.Paths {
+			for _, dir := range []string{sys, filepath.Dir(home), home} {
+				if parts, ok := below(place(p, home), dir); ok && len(parts) == 0 {
+					t.Errorf("%s: %q matches %s", r.Title, p, dir)
+				}
+			}
+		}
+	}
+}

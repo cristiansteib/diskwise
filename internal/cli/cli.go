@@ -176,7 +176,7 @@ func (a *app) one() (string, error) {
 }
 
 func (a *app) cacheFile(root string) string {
-	return filepath.Join(a.cacheDir, url.PathEscape(root)+".scan")
+	return filepath.Join(a.cacheDir, url.QueryEscape(root)+".scan")
 }
 
 func (a *app) scan(root string) (*scan.Result, error) {
