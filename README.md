@@ -5,19 +5,26 @@ what you can clean, and what each thing costs to have again.
 
 ## Install
 
-macOS and Linux:
+With [mise](https://mise.jdx.dev), on any system:
+
+```sh
+mise use -g github:cristiansteib/diskwise
+```
+
+Without mise, on macOS and Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.sh | sh
 ```
 
-Windows (PowerShell):
+Without mise, on Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/cristiansteib/diskwise/main/install.ps1 | iex
 ```
 
-Run the same command again to update.
+The app updates itself when it starts. Set `DISKWISE_NO_UPDATE=1` to turn this
+off. A copy installed by mise is updated with `mise upgrade`.
 
 ## Use
 

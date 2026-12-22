@@ -12,6 +12,7 @@ import (
 	"diskwise/internal/clean"
 	"diskwise/internal/cli"
 	"diskwise/internal/ui"
+	"diskwise/internal/update"
 )
 
 func main() {
@@ -32,6 +33,8 @@ func run(args []string) error {
 		case args[0] == "--version":
 			args[0] = "version"
 			return cli.Run(context.Background(), os.Stdout, u, args)
+		case args[0] == "update":
+			return update.Now(cli.Version)
 		case args[0] == "help" || args[0] == "-h" || args[0] == "--help":
 			fmt.Print(cli.Usage)
 			return nil
@@ -51,5 +54,6 @@ func run(args []string) error {
 		}
 		roots = []string{root}
 	}
+	update.AtStart(cli.Version)
 	return ui.Run(roots, u)
 }

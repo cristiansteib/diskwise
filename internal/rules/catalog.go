@@ -218,7 +218,7 @@ var catalog = []Rule{
 	{Info: Info{"Streaming cache", "Music and video that an app kept to avoid streaming it twice.", "It streams again. Offline downloads may have to be made again.", "Quit the app first. " + auto, Safe, Download},
 		Paths: []string{"~/Library/Caches/com.spotify.client", "~/Library/Application Support/Spotify/PersistentCache", "~/.cache/spotify", "~/AppData/Local/Spotify/Storage", "~/AppData/Local/Spotify/Data"}},
 	{Info: Info{"Compiler cache", "Compiled objects shared between builds (ccache, sccache, Bazel, Zig).", "The next build is slower, once.", auto, Safe, Build},
-		Paths: []string{"~/.ccache", "~/.cache/ccache", "~/.cache/sccache", "~/.cache/bazel", "~/.cache/zig", "~/Library/Caches/ccache", "~/Library/Caches/Mozilla.sccache", "~/Library/Caches/zig", "~/AppData/Local/ccache", "~/AppData/Local/Mozilla/sccache", "~/AppData/Local/zig"}},
+		Paths: []string{"~/.ccache", "~/.cache/ccache", "~/.cache/sccache", "~/.cache/bazel", "~/Library/Caches/bazel", "~/.cache/zig", "~/Library/Caches/ccache", "~/Library/Caches/Mozilla.sccache", "~/Library/Caches/zig", "~/AppData/Local/ccache", "~/AppData/Local/Mozilla/sccache", "~/AppData/Local/zig"}},
 	{Info: Info{"Linter and editor index", "Results that linters, type checkers and IDEs saved to be faster.", "The next check or indexing is slower, once.", auto, Safe, Build},
 		Paths: []string{"~/.cache/ruff", "~/.cache/mypy", "~/.cache/eslint", "~/.cache/prettier", "~/Library/Caches/JetBrains", "~/.cache/JetBrains", "~/AppData/Local/JetBrains/*/caches", "~/AppData/Local/JetBrains/*/index", "~/Library/Caches/Google/AndroidStudio*", "~/.cache/Google/AndroidStudio*", "~/AppData/Local/Google/AndroidStudio*", "~/Library/Caches/typescript", "~/.cache/typescript"}},
 	{Info: Info{"Downloaded packages", "Packages that a developer tool downloaded and keeps for later installs.", "The next install downloads again. Installed programs keep working.", auto, Safe, Download},
@@ -295,7 +295,7 @@ func isWebCache(n *scan.Node) bool { return n.Name != "Cache" || n.Child("Cache_
 
 func toolCaches() (out []string) {
 	for _, name := range []string{"colima", "aube", "deno", "electron", "Coursier", "coursier", "composer", "Cypress", "node", "pypoetry", "poetry",
-		"pdm", "helm", "terraform", "trivy", "flutter", "swift-package-manager", "gopls", "vcpkg", "node/corepack", "lima", "buf", "hatch", "goreleaser"} {
+		"pdm", "helm", "terraform", "trivy", "flutter", "swift-package-manager", "gopls", "vcpkg", "node/corepack", "lima", "buf", "hatch", "goreleaser", "gem", "bazelisk"} {
 		out = append(out, "~/Library/Caches/"+name, "~/.cache/"+name, "~/AppData/Local/"+name+"/Cache")
 	}
 	return append(out, "~/.terraform.d/plugin-cache", "~/.ivy2/cache", "~/.sbt/boot", "~/.konan", "~/.hex/packages", "~/.gem/ruby/*/cache",

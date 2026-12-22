@@ -9,16 +9,18 @@ Go, with Bubble Tea v2 for the interface. No cgo.
   `rules.go` (detection), `inuse*.go` (open files)
 - `internal/clean`: delete, trash, path checks
 - `internal/ui`, `internal/cli`: interface and commands
+- `internal/update`: update from GitHub releases when the app starts
 - `cmd/diskwise-scan`: the only program that runs as root
 
 ## Commands
 
 ```sh
-go test ./...
-DISKWISE_SLOW=1 go test ./internal/cli     # also scans the whole disk
+mise install          # the tools
+mise run test
+mise run lint         # all systems
+mise run install      # install this checkout
+DISKWISE_SLOW=1 go test ./internal/cli          # also scans the whole disk
 DUMP=$HOME go test ./internal/ui -run Dump -v   # print the screens
-GOOS=windows go vet ./... && GOOS=linux go vet ./...
-./install.sh --build                       # install this checkout
 ```
 
 ## Rules

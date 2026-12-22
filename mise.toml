@@ -1,0 +1,30 @@
+min_version = "2026.1.0"
+
+[tools]
+go = "1.27.5"
+golangci-lint = "2.15.0"
+goreleaser = "2.20.4"
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+
+[tasks.test]
+description = "Run the tests"
+run = "go test ./..."
+
+[tasks.lint]
+description = "Check the code for every system, the scripts and the workflows"
+run = [
+  "GOOS=linux golangci-lint run ./...",
+  "GOOS=darwin golangci-lint run ./...",
+  "GOOS=windows golangci-lint run ./...",
+  "shellcheck install.sh",
+  "actionlint",
+]
+
+[tasks.install]
+description = "Build and install this checkout"
+run = "./install.sh --build"
+
+[tasks.snapshot]
+description = "Build all release files into dist/"
+run = "goreleaser release --snapshot --clean"

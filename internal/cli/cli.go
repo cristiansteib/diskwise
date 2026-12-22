@@ -33,6 +33,9 @@ const Usage = `usage:
   diskwise clean <path>...     clean paths that summary lists
                                (clean only shows what it would do, unless
                                you add --yes)
+  diskwise update              install the latest version (the app also does
+                               this when it starts, unless DISKWISE_NO_UPDATE
+                               is set)
   diskwise status              is admin scanning set up, what is unreadable
 
 options:
@@ -418,8 +421,11 @@ func (a *app) explain() error {
 		return errors.New("explain needs one path")
 	}
 	in, exact := rules.Explain(a.args[0], a.user.Home)
+	if a.json && in.Title == "" {
+		return a.print(map[string]any{"path": a.args[0], "known": false})
+	}
 	if a.json {
-		return a.print(map[string]any{"path": a.args[0], "known": in.Title != "", "exact": exact, "title": in.Title,
+		return a.print(map[string]any{"path": a.args[0], "known": true, "exact": exact, "title": in.Title,
 			"what": in.What, "if_lost": in.Lose, "get_back": in.Back, "level": int(in.Level()), "level_name": in.Level().String(), "to_have_it_again": in.Again.Word()})
 	}
 	if in.Title == "" {

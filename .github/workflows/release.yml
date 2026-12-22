@@ -17,11 +17,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v7
-        with:
-          args: release --clean
+          install_args: go goreleaser
+      - run: mise exec go goreleaser -- goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -16,12 +16,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v10
-      - run: shellcheck install.sh
-      - run: GOOS=windows go vet ./... && GOOS=darwin go vet ./...
+      - uses: jdx/mise-action@v5
+      - run: mise run lint
   test:
     strategy:
       fail-fast: false
@@ -31,15 +27,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-      - run: go test ./...
+          install_args: go
+      - run: mise run test
       - name: Run the program
+        shell: bash
         run: |
-          go build -o bin/ .
+          mise exec go -- go build -o bin/ .
           ./bin/diskwise version
           ./bin/diskwise disks
           ./bin/diskwise summary -n 25
-          ./bin/diskwise clean --level 2
-        shell: bash

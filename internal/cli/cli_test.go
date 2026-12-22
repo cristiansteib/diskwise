@@ -23,7 +23,8 @@ func TestOptions(t *testing.T) {
 
 func TestExplainJSON(t *testing.T) {
 	var b bytes.Buffer
-	if err := Run(context.Background(), &b, clean.User{Home: filepath.FromSlash("/Users/me")}, []string{"explain", filepath.FromSlash("/Users/me/.ssh"), "--json"}); err != nil {
+	home := t.TempDir()
+	if err := Run(context.Background(), &b, clean.User{Home: home}, []string{"explain", filepath.Join(home, ".ssh"), "--json"}); err != nil {
 		t.Fatal(err)
 	}
 	var v map[string]any
