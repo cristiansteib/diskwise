@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/term"
 )
 
 // skipEnv turns off the check at the start.
@@ -109,6 +110,13 @@ func (u *Updater) run(check time.Duration) (*screen, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &screen{u: u, ctx: ctx, cancel: cancel, check: check}
+	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+		if s.version, s.err = u.Latest(ctx); s.version != "" && !u.Managed() {
+			fmt.Println("Installing diskwise", s.version)
+			s.err = u.Install(ctx, s.version, nil)
+		}
+		return s, nil
+	}
 	p := tea.NewProgram(s)
 	s.send = p.Send
 	_, err := p.Run()
